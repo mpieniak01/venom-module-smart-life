@@ -8,7 +8,8 @@ from pathlib import Path
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 from venom_core.core.module_data_policy import ensure_module_mutation_allowed
 
-from ..weather_source import collect_weather
+from ..astronomy import FIRST_DAY, LAST_DAY, astronomy_day
+from ..weather_source import WARSAW, collect_weather
 from ..weather_store import (
     Period,
     claim_refresh,
@@ -65,6 +66,19 @@ def series(
         return weather_data(weather_path(), period, datetime.now(UTC), day)
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise _unavailable(exc) from exc
+
+
+@router.get("/astronomy")
+def astronomy(request: Request, response: Response, day: date | None = None) -> dict:
+    _require_access(request)
+    response.headers.update(NO_STORE)
+    selected = day or datetime.now(WARSAW).date()
+    if not FIRST_DAY <= selected <= LAST_DAY:
+        raise HTTPException(422, detail="astronomy_day_out_of_range", headers=NO_STORE)
+    try:
+        return astronomy_day(weather_path().with_name("de440s.bsp"), selected)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, detail="astronomy_unavailable", headers=NO_STORE) from exc
 
 
 @router.post("/refresh")

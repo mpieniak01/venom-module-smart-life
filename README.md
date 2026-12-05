@@ -376,6 +376,18 @@ astronomiczne dla dostępnych dni. Panel korzysta z lokalnej bazy
 `data/modules/<scope>/smart_home/weather.sqlite3`, również po przejściowym
 błędzie dostawcy. Czasy próbek godzinowych zapisuje w UTC.
 
+### Tablica astronomiczna
+
+Tablica wylicza lokalnie pozycje Słońca i Księżyca, zmierzchy, złotą i
+niebieską godzinę oraz kolejne fazy. Suwak działa na punktach co pięć minut.
+Pobrania bieżącej pogody nadal używają dotychczasowego limitu.
+
+Po zainstalowaniu zależności modułu umieść efemerydę
+[JPL DE440s](https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de440s.bsp) pod
+`data/modules/<scope>/smart_home/de440s.bsp`. Na typowej instalacji lokalnej
+`<scope>` to `dev`. Przy braku efemerydy panel może pokazać podstawowe
+dane astronomiczne z zapisu pogodowego.
+
 ### Import starszych danych
 
 W katalogu głównym Venoma uruchom import dla wybranego okresu. Podaj

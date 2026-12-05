@@ -12,7 +12,8 @@
       "mutation_guard": "core_environment_policy",
       "state_files": [
         "activity.sqlite3",
-        "weather.sqlite3"
+        "weather.sqlite3",
+        "de440s.bsp"
       ]
     }
   },
