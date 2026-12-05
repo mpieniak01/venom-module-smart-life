@@ -65,8 +65,14 @@ test("keeps full metres in period summaries and kilometres in short readings", (
   assert.equal(formatValue(1500, "m", "en"), "1.5 km");
 });
 
+function mockWithoutWeather(t, handler) {
+  t.mock.method(globalThis, "fetch", (path, ...args) => path.endsWith("/weather/capabilities")
+    ? Promise.resolve(Response.json({ enabled: false }))
+    : handler(path, ...args));
+}
+
 function mockFetch(t, handler) {
-  t.mock.method(globalThis, "fetch", (...args) => args[0].endsWith("/activity/capabilities")
+  mockWithoutWeather(t, (...args) => args[0].endsWith("/activity/capabilities")
     ? Promise.resolve(Response.json({ enabled: false }))
     : handler(...args));
 }
@@ -701,7 +707,7 @@ test("only requests personal activity after selecting the enabled tab and uses t
   t.after(cleanup);
   const requests = [];
   const first = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", async (path, options) => {
+  mockWithoutWeather(t, async (path, options) => {
     const url = new URL(path, "http://localhost");
     if (url.pathname.endsWith("/devices")) {
       return Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
@@ -764,7 +770,7 @@ test("only requests personal activity after selecting the enabled tab and uses t
 
 test("shows today's Health Connect total above the hourly chart for both live filters", async (t) => {
   t.after(cleanup);
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/devices")) return Response.json([]);
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     const period = new URL(path, "http://localhost").searchParams.get("period");
@@ -811,7 +817,7 @@ test("refreshes visible activity when the browser returns to the panel", async (
     else Reflect.deleteProperty(document, "visibilityState");
   });
   let requests = 0;
-  t.mock.method(globalThis, "fetch", async (path) => {
+  mockWithoutWeather(t, async (path) => {
     if (path.endsWith("/devices")) return Response.json([]);
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     requests += 1;
@@ -829,7 +835,7 @@ test("refreshes visible activity when the browser returns to the panel", async (
 test("applies the activity source to values, tables and workouts without another request", async (t) => {
   t.after(cleanup);
   let reads = 0;
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/devices")) return Response.json([]);
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     reads += 1;
@@ -886,7 +892,7 @@ test("keeps the chart on equal responses and transient errors and clears data af
   let status = 200;
   let empty = false;
   let reads = 0;
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/devices")) return Response.json([]);
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     reads += 1;
@@ -938,7 +944,7 @@ test("keeps the chart on equal responses and transient errors and clears data af
 test("rechecks the activity capability after the first request fails", async (t) => {
   t.after(cleanup);
   let capabilityReads = 0;
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/activity/capabilities")) {
       capabilityReads += 1;
       return capabilityReads === 1 ? Response.json({}, { status: 503 }) : Response.json({ enabled: true });
@@ -983,7 +989,7 @@ test("pauses device reads and their stream while Activity is selected", async (t
   }
   Object.defineProperty(globalThis, "EventSource", { configurable: true, value: DeviceStream });
   let deviceReads = 0;
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     if (path.includes("/activity/series?")) return activityResponse("7d", 370);
     assert.ok(path.endsWith("/devices"));
@@ -1013,7 +1019,7 @@ test("pauses device reads and their stream while Activity is selected", async (t
 test("keeps activity hidden when the personal endpoint is disabled", async (t) => {
   t.after(cleanup);
   let checked = false;
-  t.mock.method(globalThis, "fetch", async path => {
+  mockWithoutWeather(t, async path => {
     if (path.endsWith("/activity/capabilities")) {
       checked = true;
       return Response.json({ enabled: false });
@@ -1028,4 +1034,122 @@ test("keeps activity hidden when the personal endpoint is disabled", async (t) =
   assert.equal(screen.queryByRole("tab", { name: "Aktywność użytkownika" }), null);
   assert.equal(document.activeElement.getAttribute("id"), "smart-home-tab-scenes");
   await screen.findByText("Brak skonfigurowanych scen.");
+});
+
+function weatherFixture(day, period) {
+  const temperature = {
+    kind: "weather", source: "open_meteo", time: "2026-12-05T10:00:00Z",
+    values: { temperature_2m: 4.5, precipitation: 0 },
+    units: { temperature_2m: "°C", precipitation: "mm" },
+  };
+  const air = {
+    kind: "air", source: "cams_europe", time: "2026-12-05T10:00:00Z",
+    values: { pm2_5: 21, ozone: null },
+    units: { pm2_5: "µg/m³", ozone: "µg/m³" },
+  };
+  const astronomy = {
+    kind: "astronomy", source: "open_meteo", time: "2026-12-05",
+    values: { sunrise: "2026-12-05T06:28:00Z", moon_phase: 0.5 },
+    units: { sunrise: "iso8601", moon_phase: "fraction" },
+  };
+  const historic = {
+    ...temperature, source: "open_meteo_ifs", time: day + "T10:00:00Z",
+    values: { temperature_2m: -5 }, units: { temperature_2m: "°C" },
+  };
+  const daily = !day && period === "30d";
+  return {
+    location: { name: "Bemowo", latitude: 52.24, longitude: 20.91, timezone: "Europe/Warsaw" },
+    updated_at: "2026-12-05T10:20:00Z", status: "ready", granularity: daily ? "day" : "hour",
+    latest: [temperature, air, astronomy],
+    samples: day ? [historic] : daily ? [{ ...temperature, time: "2026-12-05" }] :
+      [temperature, air, astronomy],
+  };
+}
+
+test("opens Weather as a third tab, keeps current data and switches the historical resolution", async (t) => {
+  t.after(cleanup);
+  const queries = [];
+  let refreshes = 0;
+  let homeReads = 0;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    const url = new URL(path, "http://localhost");
+    if (path.endsWith("/devices")) {
+      homeReads += 1;
+      return Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
+    }
+    if (path.endsWith("/capabilities")) return Response.json({ enabled: true });
+    if (path.endsWith("/weather/refresh")) {
+      assert.equal(options.method, "POST");
+      refreshes += 1;
+      return Response.json({ status: "ready" });
+    }
+    assert.ok(url.pathname.endsWith("/weather/series"));
+    const day = url.searchParams.get("day");
+    const period = url.searchParams.get("period");
+    queries.push({ period, day });
+    return Response.json(weatherFixture(day, period));
+  });
+
+  render(createElement(SmartHomePage));
+  const weatherTab = await screen.findByRole("tab", { name: "Warunki zewnętrzne" });
+  await screen.findByRole("tab", { name: "Aktywność użytkownika" });
+  assert.equal(queries.length, 0);
+  assert.equal(refreshes, 0);
+  fireEvent.keyDown(screen.getByRole("tab", { name: "Smart Home" }), { key: "ArrowLeft" });
+  assert.equal(document.activeElement, weatherTab);
+  assert.equal(weatherTab.getAttribute("aria-selected"), "true");
+  assert.ok(await screen.findByText("Bieżące warunki · Bemowo"));
+  const meteo = within(await screen.findByRole("region", { name: "Pogoda" }));
+  assert.ok(meteo.getByText("4,5 °C"));
+  assert.ok(meteo.getByText("0 mm"));
+  const air = within(screen.getByRole("region", { name: "Jakość powietrza" }));
+  assert.ok(air.getByText("21 µg/m³"));
+  assert.ok(air.getByText("Brak danych"));
+  const astronomy = within(screen.getByRole("region", { name: "Słońce i Księżyc" }));
+  assert.ok(astronomy.getByText("Pełnia"));
+  assert.ok(astronomy.getByText("07:28"));
+
+  const history = within(screen.getByRole("region", { name: "Historia" }));
+  assert.ok(history.getByRole("img", { name: "Temperatura" }));
+  const metric = history.getByRole("combobox", { name: "Parametr" });
+  fireEvent.change(metric, { target: { value: "pm2_5" } });
+  assert.ok(history.getByRole("img", { name: "PM2.5" }));
+  fireEvent.change(history.getByRole("combobox", { name: "Okres" }), { target: { value: "30d" } });
+  assert.ok(await history.findByText(/Podsumowanie dobowe/));
+  fireEvent.input(history.getByLabelText("Wybrany dzień"), { target: { value: "2024-10-14" } });
+  await waitFor(() => assert.deepEqual(queries.at(-1), { period: "30d", day: "2024-10-14" }));
+  assert.ok(await history.findByText(/Dane godzinowe/));
+  fireEvent.click(history.getByText("Tabela danych"));
+  assert.ok(await history.findByText("-5 °C"));
+  assert.ok(history.getByText("Open-Meteo · ECMWF IFS"));
+  assert.ok(meteo.getByText("4,5 °C"));
+  assert.equal(refreshes, 1);
+  assert.equal(homeReads, 1);
+});
+
+test("keeps the saved weather on a transient error and clears it after denied access", async (t) => {
+  t.after(cleanup);
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
+    if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
+    return status === 200 ? Response.json(weatherFixture(null, "7d")) : Response.json({}, { status });
+  });
+
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Warunki zewnętrzne" }));
+  assert.ok(await screen.findByText("4,5 °C"));
+  status = 503;
+  const refresh = screen.getByRole("button", { name: "Odśwież" });
+  fireEvent.click(refresh);
+  assert.ok(await screen.findByText(/Pokazujemy ostatni zapis/));
+  assert.ok(screen.getByText("4,5 °C"));
+
+  status = 403;
+  fireEvent.click(refresh);
+  assert.ok(await screen.findByText(/wymaga dostępu operatora Smart Life/));
+  assert.equal(screen.queryByText("4,5 °C"), null);
+  assert.equal(screen.queryByRole("region", { name: "Historia" }), null);
 });

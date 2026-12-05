@@ -19,11 +19,15 @@ import { History, type Period } from "./history";
 import { Scenes } from "./scenes";
 import { TelevisionDetails } from "./television";
 import { TelevisionRemote } from "./television-remote";
+import { weatherCopy, type WeatherPeriod } from "./weather-data";
+import { WeatherView } from "./weather-view";
 
 const homeTabs = ["devices", "history", "scenes"] as const;
-const areas = ["home", "activity"] as const;
+const areas = ["home", "activity", "weather"] as const;
 type HomeTab = (typeof homeTabs)[number];
 type Area = (typeof areas)[number];
+type PersonalArea = Exclude<Area, "home">;
+const personalAreas = ["activity", "weather"] as const;
 
 const messages = {
   pl: {
@@ -87,14 +91,25 @@ export default function SmartHomePage() {
   const copy = messages[language as keyof typeof messages] ?? messages.en;
   const details = detailsCopy[language as keyof typeof detailsCopy] ?? detailsCopy.en;
   const activity = activityCopy(language);
+  const weather = weatherCopy(language);
   const [homeTab, setHomeTab] = useState<HomeTab>("devices");
   const [area, setArea] = useState<Area>("home");
-  const [activityEnabled, setActivityEnabled] = useState(false);
+  const [enabledAreas, setEnabledAreas] = useState<Record<PersonalArea, boolean>>({ activity: false, weather: false });
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const [activityPeriod, setActivityPeriod] = useState<ActivityPeriod>("7d");
   const [activitySource, setActivitySource] = useState<ActivitySourceFilter>("all");
   const [activityRevision, setActivityRevision] = useState(0);
-  const tab = area === "activity" ? "activity" : homeTab;
+  const [weatherPeriod, setWeatherPeriod] = useState<WeatherPeriod>("7d");
+  const [weatherDay, setWeatherDay] = useState("");
+  const [weatherRevision, setWeatherRevision] = useState(0);
+  const tab = area === "home" ? homeTab : area;
+  const visibleAreas = areas.filter(item => item === "home" || enabledAreas[item]);
+  const showAreaTabs = visibleAreas.length > 1;
+  const areaNames = {
+    home: { full: "Smart Home", short: "Smart Home" },
+    activity: { full: activity.tab, short: activity.shortTab },
+    weather: { full: weather.tab, short: weather.shortTab },
+  };
   const [historyDevice, setHistoryDevice] = useState("");
   const [expandedDevice, setExpandedDevice] = useState<string>();
   const [period, setPeriod] = useState<Period>("24h");
@@ -113,34 +128,38 @@ export default function SmartHomePage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    let pending = false;
-    let checked = false;
+    const pending = new Set<PersonalArea>();
+    const checked = new Set<PersonalArea>();
 
-    async function checkActivity() {
-      if (checked || pending || controller.signal.aborted) return;
-      pending = true;
+    async function checkCapability(item: PersonalArea) {
+      if (checked.has(item) || pending.has(item) || controller.signal.aborted) return;
+      pending.add(item);
       try {
-        const response = await fetch(api + "/activity/capabilities", {
+        const response = await fetch(api + "/" + item + "/capabilities", {
           cache: "no-store", signal: controller.signal,
         });
         if (!response.ok) return;
         const capability = await response.json() as { enabled?: boolean } | null;
-        if (controller.signal.aborted || typeof capability?.enabled !== "boolean") return;
-        checked = true;
-        setActivityEnabled(capability.enabled);
-        if (!capability.enabled) setArea("home");
+        const enabled = capability?.enabled;
+        if (controller.signal.aborted || typeof enabled !== "boolean") return;
+        checked.add(item);
+        setEnabledAreas(previous => previous[item] === enabled ? previous : { ...previous, [item]: enabled });
+        if (!enabled) setArea(previous => previous === item ? "home" : previous);
       } catch {
         // Keep the previous capability while the API is unreachable.
       } finally {
-        pending = false;
+        pending.delete(item);
       }
     }
 
+    function checkPersonalAreas() {
+      for (const item of personalAreas) void checkCapability(item);
+    }
     function retryVisible() {
-      if (document.visibilityState === "visible") void checkActivity();
+      if (document.visibilityState === "visible") checkPersonalAreas();
     }
 
-    void checkActivity();
+    checkPersonalAreas();
     document.addEventListener("visibilitychange", retryVisible);
     return () => {
       controller.abort();
@@ -319,6 +338,10 @@ export default function SmartHomePage() {
       setActivityRevision(revision => revision + 1);
       return;
     }
+    if (tab === "weather") {
+      setWeatherRevision(revision => revision + 1);
+      return;
+    }
     if (tab === "history") setHistoryRevision(revision => revision + 1);
     void refresh(true);
   }
@@ -337,12 +360,13 @@ export default function SmartHomePage() {
           inset-inline: 0;
         }
         @media (max-width: 800px) {
-          [data-module-presentation="embedded"] [data-smart-life-header]:not([data-active-tab="history"]),
+          [data-module-presentation="embedded"] [data-smart-life-header]:not([data-active-tab="history"]):not([data-active-tab="weather"]),
           [data-module-presentation="embedded"] [data-smart-home-status="online"]:not(:has([data-smart-home-feedback])),
           [data-module-presentation="embedded"] [data-smart-home-status="online"] [data-smart-home-status-summary] {
             display: none;
           }
-          [data-module-presentation="embedded"] [data-smart-life-header][data-active-tab="history"] {
+          [data-module-presentation="embedded"] [data-smart-life-header][data-active-tab="history"],
+          [data-module-presentation="embedded"] [data-smart-life-header][data-active-tab="weather"] {
             justify-content: flex-end;
           }
           [data-module-presentation="embedded"] [data-smart-life-header] h1 {
@@ -443,43 +467,49 @@ export default function SmartHomePage() {
       <header data-smart-life-header data-active-tab={tab} className="flex items-center justify-between gap-2 sm:gap-4">
         <h1 id="smart-home-heading" className="text-2xl font-semibold text-theme-primary sm:text-3xl">Smart Life</h1>
         <Button type="button" variant="outline" aria-label={copy.refresh} className="h-11" onClick={refreshPanel}
-          disabled={tab !== "activity" && (refreshing || Boolean(pending))}>
-          <RefreshCw className={tab !== "activity" && refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden />
+          disabled={area === "home" && (refreshing || Boolean(pending))}>
+          <RefreshCw className={area === "home" && refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden />
           <span className="hidden lg:block">{copy.refresh}</span>
         </Button>
       </header>
-      {activityEnabled && <div role="tablist" aria-label="Smart Life"
-        className="flex items-center gap-1">
-        {areas.map((item, index) => (
+      {showAreaTabs && <div role="tablist" aria-label="Smart Life"
+        className="flex min-w-0 items-center gap-1 overflow-x-auto">
+        {visibleAreas.map((item, index) => (
           <Button key={item} type="button" role="tab" id={"smart-life-tab-" + item}
             aria-selected={area === item} aria-controls={"smart-life-panel-" + item}
-            aria-label={item === "activity" ? activity.tab : undefined}
+            aria-label={areaNames[item].full}
             tabIndex={area === item ? 0 : -1} variant={area === item ? "secondary" : "ghost"}
-            className="h-11 shrink-0 px-3 sm:px-4"
+            className="h-11 shrink-0 px-2.5 sm:px-4"
             ref={element => { areaRef.current[item] = element; }} onClick={() => setArea(item)}
             onKeyDown={event => {
-              const next = event.key === "Home" ? areas[0] : event.key === "End" ? areas[1] :
-                event.key === "ArrowLeft" || event.key === "ArrowRight" ? areas[1 - index] : undefined;
-              if (!next) return;
+              const count = visibleAreas.length;
+              const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1 :
+                event.key === "ArrowLeft" ? (index + count - 1) % count :
+                event.key === "ArrowRight" ? (index + 1) % count : undefined;
+              if (next === undefined) return;
               event.preventDefault();
-              setArea(next);
-              areaRef.current[next]?.focus({ preventScroll: true });
-            }}>{item === "home" ? "Smart Home" : (
-              <>
-                <span aria-hidden="true" className="sm:hidden">{activity.shortTab}</span>
-                <span aria-hidden="true" className="hidden sm:inline">{activity.tab}</span>
-              </>
-            )}</Button>
+              const target = visibleAreas[next];
+              setArea(target);
+              areaRef.current[target]?.focus();
+            }}>
+            <span aria-hidden="true" className="sm:hidden">{areaNames[item].short}</span>
+            <span aria-hidden="true" className="hidden sm:inline">{areaNames[item].full}</span>
+          </Button>
         ))}
       </div>}
-      {activityEnabled && <section role="tabpanel" id="smart-life-panel-activity"
+      {enabledAreas.activity && <section role="tabpanel" id="smart-life-panel-activity"
         aria-labelledby="smart-life-tab-activity" hidden={area !== "activity"}>
         {area === "activity" && <ActivityView language={language} period={activityPeriod}
           setPeriod={setActivityPeriod} source={activitySource} setSource={setActivitySource}
           revision={activityRevision} />}
       </section>}
-      <section id="smart-life-panel-home" role={activityEnabled ? "tabpanel" : undefined}
-        aria-labelledby={activityEnabled ? "smart-life-tab-home" : undefined}
+      {enabledAreas.weather && <section role="tabpanel" id="smart-life-panel-weather"
+        aria-labelledby="smart-life-tab-weather" hidden={area !== "weather"}>
+        {area === "weather" && <WeatherView language={language} period={weatherPeriod} day={weatherDay}
+          setPeriod={setWeatherPeriod} setDay={setWeatherDay} revision={weatherRevision} />}
+      </section>}
+      <section id="smart-life-panel-home" role={showAreaTabs ? "tabpanel" : undefined}
+        aria-labelledby={showAreaTabs ? "smart-life-tab-home" : undefined}
         className="space-y-3 sm:space-y-4" hidden={area !== "home"}>
         {area === "home" && <div data-smart-home-status={issue ? "issue" : devices ? "online" : "loading"}
           role="status" className="space-y-2 text-sm text-theme-secondary">
