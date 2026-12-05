@@ -27,10 +27,7 @@ def activity_enabled() -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
-def _activity_allowed(request: Request) -> bool:
-    if not activity_enabled():
-        return False
-
+def operator_view_allowed(request: Request) -> bool:
     hosts = request.headers.getlist("host")
     if len(hosts) != 1:
         return False
@@ -46,6 +43,10 @@ def _activity_allowed(request: Request) -> bool:
         request.headers.get("sec-fetch-site") not in {"cross-site", "same-site"}
         and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}")
     )
+
+
+def _activity_allowed(request: Request) -> bool:
+    return activity_enabled() and operator_view_allowed(request)
 
 
 @router.get("/capabilities")

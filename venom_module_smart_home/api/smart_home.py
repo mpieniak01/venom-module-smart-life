@@ -22,6 +22,7 @@ from venom_core.core.module_data_policy import ensure_module_mutation_allowed
 from .activity import router as activity_router
 from .ha_socket import HomeAssistantSocketError, daily_energy, state_changes
 from .ha_startup import start_home_assistant
+from .weather import router as weather_router
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 CONFIG_DIR = Path.home() / ".config" / "venom"
@@ -373,6 +374,7 @@ router = APIRouter(
     dependencies=[Depends(smart_home_request)],
 )
 router.include_router(activity_router)
+router.include_router(weather_router)
 
 
 def load_device_config() -> SmartHomeConfig:

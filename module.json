@@ -11,7 +11,8 @@
       "storage_mode": "core_prefixed",
       "mutation_guard": "core_environment_policy",
       "state_files": [
-        "activity.sqlite3"
+        "activity.sqlite3",
+        "weather.sqlite3"
       ]
     }
   },

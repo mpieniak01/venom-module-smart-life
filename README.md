@@ -21,9 +21,10 @@ Panel odświeża stany po zdarzeniach Home Assistanta przekazywanych przez backe
 ## Sekcje panelu
 
 **Smart Home** grupuje urządzenia, historię domu i sceny. **Aktywność użytkownika**
-jest dostępna w prywatnym profilu Venoma. Stary adres panelu `/smart-home`
-prowadzi do Smart Life. Dane i dotychczasowe integracje korzystają z klucza
-`smart_home`, prefiksu API `/api/v1/smart-home` i istniejącej bazy aktywności.
+pokazuje zapisy z telefonu i importów. **Warunki zewnętrzne** (na telefonie
+**Pogoda**) pokazują bieżące i zapisane dane dla Warszawy-Bemowa. Stary adres
+`/smart-home` prowadzi do Smart Life. Integracje używają klucza `smart_home`
+i prefiksu API `/api/v1/smart-home`.
 
 ## Urządzenia i historia
 
@@ -359,6 +360,35 @@ jako osobne metryki o różnych znaczeniach. Nowe typy z telefonu są zapisywane
 gdy aplikacja otrzyma je z Health Connect i ma włączoną wysyłkę danego typu.
 Do analizy surowych pomiarów w Life Dashboard pozostaw **Every record**.
 
+
+## Warunki zewnętrzne
+
+Zakładka pokazuje pogodę, jakość powietrza oraz Słońce i Księżyc dla punktu
+Bemowo (`52.24, 20.91`). Dane pogodowe i jakość powietrza pochodzą z modeli
+dostępnych w Open-Meteo. Wartości historyczne pogody używają ECMWF IFS,
+a dane jakości powietrza CAMS Europe. Zakres historyczny pokazuje dostępne
+wartości i pozostawia luki w polach bez danych.
+
+Otwarta zakładka może odświeżyć dane źródłowe najwyżej raz na 60 minut.
+Po przerwie odczyt obejmuje dostępne dane z dzisiaj i wczoraj według
+`Europe/Warsaw`. Zapis obejmuje warunki bieżące i minione oraz zdarzenia
+astronomiczne dla dostępnych dni. Panel korzysta z lokalnej bazy
+`data/modules/<scope>/smart_home/weather.sqlite3`, również po przejściowym
+błędzie dostawcy. Czasy próbek godzinowych zapisuje w UTC.
+
+### Import starszych danych
+
+W katalogu głównym Venoma uruchom import dla wybranego okresu. Podaj
+datę początkową. Jeśli pominiesz datę końcową, import obejmie ostatnią
+zakończoną dobę w strefie `Europe/Warsaw`.
+
+```bash
+PYTHONPATH=modules/venom-module-smart-life .venv/bin/python -m venom_module_smart_home.weather_import \
+  --start 2026-01-01 --end 2026-01-31
+```
+
+Ponowny import tego samego zakresu uzupełnia brakujące wartości. Rekordy
+są identyfikowane przez źródło i czas próbki. Plik bazy zawiera dane lokalnej instancji Venoma.
 
 ## Sprawdzanie powiązanych zmian Venoma w CI
 
