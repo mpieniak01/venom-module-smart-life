@@ -1,24 +1,37 @@
 "use client";
 
 import type { Chart } from "chart.js";
-import { Cloud, Moon, Wind } from "lucide-react";
+import { ChevronDown, Cloud, Moon, Wind } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/lib/theme";
 
+import { AstronomyBoard } from "./astronomy-board";
 import { api } from "./devices";
 import {
   formatWeatherValue, localWeatherDay, weatherCopy, weatherDate, weatherFields, weatherKinds,
   weatherMetricName, weatherMetricRows, weatherPeriods, weatherSourceName, type WeatherCopy,
   type WeatherPeriod, type WeatherResponse, type WeatherSample,
 } from "./weather-data";
+import { weatherAtNight, weatherSymbol } from "./weather-icons";
 
 const hour = 3_600_000;
 const timezoneDefault = "Europe/Warsaw";
 const weatherApi = api + "/weather";
 const selectClass = "min-h-11 w-full min-w-0 rounded-xl border border-theme bg-theme-overlay-strong px-3 text-theme-primary";
 const columnClass = "p-2 text-start align-top";
+const summaryFields: Record<WeatherSample["kind"], readonly string[]> = {
+  weather: ["temperature_2m", "apparent_temperature", "relative_humidity_2m",
+    "pressure_msl", "precipitation", "wind_speed_10m"],
+  air: ["pm2_5", "pm10", "european_aqi", "nitrogen_dioxide", "ozone"],
+  astronomy: [],
+};
+const detailLabels = {
+  pl: ["Pozostałe odczyty", "Zwiń odczyty"],
+  en: ["More readings", "Show fewer readings"],
+  de: ["Weitere Messwerte", "Weniger Messwerte"],
+};
 const currentCards = {
   weather: { icon: Cloud, accent: "text-sky-400", mark: "bg-sky-400/10" },
   air: { icon: Wind, accent: "text-emerald-400", mark: "bg-emerald-400/10" },
@@ -139,30 +152,45 @@ function useWeatherData(period: WeatherPeriod, day: string, revision: number) {
   };
 }
 
-function CurrentWeather({ row, language, timezone, copy }: {
-  row: WeatherSample; language: string; timezone: string; copy: WeatherCopy;
+function CurrentWeather({ row, language, timezone, copy, astronomy }: {
+  row: WeatherSample; language: string; timezone: string; copy: WeatherCopy; astronomy?: WeatherSample;
 }) {
-  const { icon: Icon, mark, accent } = currentCards[row.kind];
+  const { icon, mark, accent } = currentCards[row.kind];
+  const symbol = row.kind === "weather"
+    ? weatherSymbol(row.values.weather_code, weatherAtNight(row.time, astronomy, timezone), language)
+    : undefined;
+  const Icon = symbol?.icon ?? icon;
+  const [expanded, setExpanded] = useState(false);
+  const fields = weatherFields([row]);
+  const keyFields = summaryFields[row.kind];
+  const hasDetails = keyFields.length > 0 && fields.some(field => !keyFields.includes(field));
+  const labels = detailLabels[language as keyof typeof detailLabels] ?? detailLabels.en;
   return <section className="glass-panel min-w-0 space-y-3 rounded-2xl p-4 sm:p-5" aria-label={copy[row.kind]}>
     <header className="flex items-start gap-3">
       <div className={"grid size-10 shrink-0 place-items-center rounded-xl " + mark}>
-        <Icon className={"size-5 " + accent} aria-hidden />
+        <Icon className={"size-6 drop-shadow-[0_0_6px_currentColor] " + (symbol?.tone ?? accent)} aria-hidden />
       </div>
       <div className="min-w-0">
         <h3 className="text-sm font-semibold text-theme-primary">{copy[row.kind]}</h3>
+        {symbol?.label && <p className="text-sm font-medium text-theme-primary">{symbol.label}</p>}
         <p className="text-xs text-theme-secondary">
           {weatherSourceName(row.source)} · <time dateTime={row.time}>{weatherDate(row.time, language, timezone)}</time>
         </p>
       </div>
     </header>
-    <dl className="grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3">
-      {weatherFields([row]).map(field => <div key={field} className="min-w-0">
+    <dl className="outdoor-metrics grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-3">
+      {fields.map(field => <div key={field} className="min-w-0"
+        data-extra-reading={hasDetails && !keyFields.includes(field) && !expanded ? "" : undefined}>
         <dt className="text-xs text-theme-secondary">{weatherMetricName(field, language)}</dt>
         <dd className="break-words text-sm font-semibold tabular-nums text-theme-primary">
           {formatWeatherValue(row.values[field], row.units[field] ?? "", field, language, timezone)}
         </dd>
       </div>)}
     </dl>
+    {hasDetails && <Button type="button" className="outdoor-readings-toggle hidden min-h-9" size="sm"
+      variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {labels[expanded ? 1 : 0]}<ChevronDown className={expanded ? "rotate-180" : ""} aria-hidden />
+    </Button>}
   </section>;
 }
 
@@ -304,15 +332,50 @@ export function WeatherView({ language, period, day, setPeriod, setDay, revision
   const lastRead = updated ? Date.parse(updated) : openedAt;
   const today = localWeatherDay(Math.max(openedAt, lastRead), timezone);
   const current = latest?.latest ?? [];
+  const astronomy = current.find(row => row.kind === "astronomy");
+  const currentWeather = current.filter(row => row.kind !== "astronomy");
   const issue = error === "denied" ? copy.denied : error || status === "error" ?
     current.length ? copy.stale : copy.unavailable : status === "partial" ? copy.partial : undefined;
   const location = latest?.location.name ?? "Bemowo";
 
-  return <div className="space-y-5" aria-busy={loading}>
+  return <div className="space-y-5" aria-busy={loading} style={{ container: "smart-weather / inline-size" }}>
+    <style>{`
+      @container smart-weather (min-width: 48rem) {
+        .outdoor-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; align-items: start; }
+        .outdoor-overview > * { margin-block: 0; }
+        .outdoor-summary { grid-template-columns: minmax(0, 1fr); align-content: start; }
+        .outdoor-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 1rem; }
+        .outdoor-metrics dd { font-size: 1rem; line-height: 1.4; }
+        .outdoor-metrics [data-extra-reading] { display: none; }
+        .outdoor-readings-toggle { display: inline-flex; }
+        .outdoor-astronomy { grid-column: 2; grid-row: 1; }
+        .astro-timeline { position: relative; }
+        .astro-scrubber { position: absolute; inset: auto 0 0; height: 1.5rem; margin: 0; }
+        .astro-scrubber input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; }
+        .astro-scrubber:focus-within { outline: 2px solid currentColor; outline-offset: 3px; border-radius: .5rem; }
+        .astro-scrubber output { position: absolute; bottom: calc(100% + .125rem); left: 50%; transform: translateX(-50%); pointer-events: none; }
+        .astro-pin { width: .45rem; border-radius: .25rem; transform: translateX(-50%); box-shadow: 0 0 10px rgba(255,255,255,.45); }
+      }
+      @container smart-weather (min-width: 55rem) {
+        .outdoor-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      }
+      @container smart-weather (min-width: 62rem) {
+        .astro-readouts { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+        .astro-readouts > * { margin-block: 0; }
+        .astro-crossings { font-size: .75rem; }
+        .astro-crossings tr > :nth-child(n+2) { width: 1%; padding-inline-start: .625rem; white-space: nowrap; }
+        .astro-body { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: .75rem; }
+        .astro-body dl { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .625rem; }
+      }
+    `}</style>
     <header className="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 className="text-lg font-semibold text-theme-primary">{copy.current} · {location}</h2>
         <p className="text-xs text-theme-secondary">{copy.modeled} · Open-Meteo</p>
+        {error !== "denied" && <a href="#smart-life-astronomy"
+          className="mt-1 inline-flex min-h-8 items-center gap-1 text-sm text-theme-primary underline decoration-teal-500 underline-offset-4">
+          <Moon className="size-4 text-violet-300" aria-hidden />{copy.astronomy}
+        </a>}
       </div>
       {updated && <p className="text-xs text-theme-secondary">
         {copy.updated} · <time dateTime={updated}>{weatherDate(updated, language, timezone)}</time>
@@ -320,10 +383,16 @@ export function WeatherView({ language, period, day, setPeriod, setDay, revision
     </header>
     {status === "refreshing" && <p className="text-sm text-theme-secondary" role="status">{copy.refreshing}</p>}
     {issue && <p className="glass-panel rounded-xl p-4 text-sm text-theme-primary" role="status">{issue}</p>}
-    {current.length > 0 && <div className="grid gap-3 lg:grid-cols-2">
-      {current.map(row => <CurrentWeather key={row.kind + "/" + row.source} row={row}
-        copy={copy} language={language} timezone={timezone} />)}
-    </div>}
+    <div className="outdoor-overview space-y-5">
+      {currentWeather.length > 0 && <div className="outdoor-summary grid gap-3 lg:grid-cols-2">
+        {currentWeather.map(row => <CurrentWeather key={row.kind + "/" + row.source} row={row}
+          copy={copy} language={language} timezone={timezone} astronomy={astronomy} />)}
+      </div>}
+      {error !== "denied" && <div className="outdoor-astronomy min-w-0 space-y-3">
+        <AstronomyBoard language={language} today={today}
+          fallback={astronomy && <CurrentWeather row={astronomy} copy={copy} language={language} timezone={timezone} />} />
+      </div>}
+    </div>
     {!current.length && !loading && !issue && status !== "refreshing" &&
       <p className="glass-panel rounded-xl p-4 text-sm text-theme-secondary">{copy.noValue}</p>}
     {error !== "denied" && <section className="space-y-3" aria-label={copy.history}>

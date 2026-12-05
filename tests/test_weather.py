@@ -154,3 +154,30 @@ def test_archive_is_readable_as_daily_chart_or_hourly_local_day(tmp_path):
         "2026-10-25", "2026-10-25T00:00:00Z", "2026-10-25T01:00:00Z",
     ]
     assert store.weather_data(path, "all", NOW, date(2026, 12, 6))["samples"] == []
+
+
+def test_astronomy_date_and_operator_access(client, monkeypatch, tmp_path):
+    seen = []
+
+    def data(path, day):
+        seen.append((path, day))
+        return {"day": day.isoformat()}
+
+    monkeypatch.setattr(weather, "astronomy_day", data)
+    endpoint = f"{PREFIX}/astronomy"
+    assert client.get(endpoint, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get(endpoint, params={"day": "1849-01-01"}).status_code == 422
+    response = client.get(endpoint, params={"day": "2024-10-14"})
+    assert response.json() == {"day": "2024-10-14"}
+    assert response.headers["Cache-Control"] == "no-store"
+    assert seen == [(tmp_path / "de440s.bsp", date(2024, 10, 14))]
+
+
+def test_astronomy_missing_ephemeris_returns_503(client, monkeypatch):
+    def missing(*_args):
+        raise FileNotFoundError("test ephemeris")
+
+    monkeypatch.setattr(weather, "astronomy_day", missing)
+    response = client.get(f"{PREFIX}/astronomy", params={"day": "2026-12-05"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "astronomy_unavailable"}

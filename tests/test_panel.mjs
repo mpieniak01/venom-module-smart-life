@@ -1083,6 +1083,7 @@ test("opens Weather as a third tab, keeps current data and switches the historic
       refreshes += 1;
       return Response.json({ status: "ready" });
     }
+    if (url.pathname.endsWith("/weather/astronomy")) return Response.json({}, { status: 503 });
     assert.ok(url.pathname.endsWith("/weather/series"));
     const day = url.searchParams.get("day");
     const period = url.searchParams.get("period");
@@ -1135,6 +1136,7 @@ test("keeps the saved weather on a transient error and clears it after denied ac
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
     if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
     if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
+    if (path.includes("/weather/astronomy?")) return Response.json({}, { status: 503 });
     return status === 200 ? Response.json(weatherFixture(null, "7d")) : Response.json({}, { status });
   });
 
@@ -1152,4 +1154,56 @@ test("keeps the saved weather on a transient error and clears it after denied ac
   assert.ok(await screen.findByText(/wymaga dostępu operatora Smart Life/));
   assert.equal(screen.queryByText("4,5 °C"), null);
   assert.equal(screen.queryByRole("region", { name: "Historia" }), null);
+});
+
+
+test("browses the astronomical day locally and reloads only when the date changes", async (t) => {
+  t.after(cleanup);
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async path => {
+    const url = new URL(path, "http://localhost");
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
+    if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
+    if (url.pathname.endsWith("/weather/series")) return Response.json(weatherFixture(null, "7d"));
+    assert.ok(url.pathname.endsWith("/weather/astronomy"));
+    const day = url.searchParams.get("day");
+    requested.push(day);
+    const start = Date.parse(day + "T00:00:00Z");
+    const end = start + 86_400_000;
+    const rise = start + 6 * 3_600_000;
+    const set = start + 15 * 3_600_000;
+    const pair = { rise, set };
+    const bands = [{ kind: "day", start, end }];
+    return Response.json({
+      day, start, end, timezone: "Europe/Warsaw", step_minutes: 5, daylight_minutes: 540,
+      night_minutes: 900, bands: { twilight: bands, magic: bands },
+      crossings: { horizon: pair, astronomical: pair, nautical: pair, civil: pair, blue: pair, golden: pair },
+      positions: { sun: [[-25, 16, 0.99], [-20, 17, 0.99]],
+        moon: [[-10, 123, 397000, 12, 26, 320], [-8, 125, 397100, 8, 26, 321]] },
+      moon: pair, transit: { time: start + 43_200_000, altitude: 20 }, phases: [], seasons: [],
+    });
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Warunki zewnętrzne" }));
+  const slider = await screen.findByRole("slider", { name: "Godzina na osi doby" });
+  const board = within(screen.getByRole("region", { name: "Słońce i Księżyc" }));
+  fireEvent.change(slider, { target: { value: "0" } });
+  const localClock = new Intl.DateTimeFormat("pl", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit" });
+  assert.equal(slider.getAttribute("aria-valuetext"), localClock.format(Date.parse(requested[0] + "T00:00:00Z")));
+  assert.ok(board.getByText("12%"));
+  assert.ok(board.getByText("Oświetlenie wyliczane dla Bemowa"));
+  assert.equal(board.getByRole("link", { name: "Mapa powierzchni z NASA" }).getAttribute("href"),
+    "https://svs.gsfc.nasa.gov/4720/");
+  fireEvent.click(board.getByRole("button", { name: "Słońce", exact: true }));
+  assert.ok(board.getByText("Kulminacja"));
+  assert.ok(board.getByText("Ujęcie archiwalne"));
+  assert.equal(board.getByRole("link", { name: "NASA SDO · AIA 170 nm" }).getAttribute("href"),
+    "https://svs.gsfc.nasa.gov/3986/");
+  fireEvent.click(board.getByRole("button", { name: "Złota i niebieska godzina" }));
+  assert.ok(board.getByText("Niebieska godzina"));
+  assert.equal(requested.length, 1);
+  fireEvent.input(board.getByLabelText("Data astronomiczna"), { target: { value: "2024-10-14" } });
+  await waitFor(() => assert.equal(requested.at(-1), "2024-10-14"));
 });
