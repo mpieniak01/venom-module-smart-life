@@ -12,6 +12,16 @@ Europe. Korzysta z przypiętych bibliotek Xiaomi i HEVC z go2rtc v1.10.0.
 Ustanowienie nowej sesji nadal wymaga dostępu do serwisu Xiaomi po klucze.
 Do binarnej dystrybucji dołącz informację licencyjną MIT z [LICENSE-go2rtc](LICENSE-go2rtc).
 
+## Instalacja na Linux x86-64 i WSL
+
+Archiwum `c500-snapshot-linux-amd64.tar.gz` i jego sumę SHA-256 znajdziesz w [wydaniu Smart Life 0.4.0](https://github.com/mpieniak01/venom-module-smart-life/releases/tag/v0.4.0). Pobierz oba pliki do pustego katalogu, a następnie zainstaluj adapter:
+
+```bash
+sha256sum -c c500-snapshot-linux-amd64.tar.gz.sha256
+tar -xzf c500-snapshot-linux-amd64.tar.gz
+install -D -m 755 venom-c500-snapshot "$HOME/.local/bin/venom-c500-snapshot"
+```
+
 ## Budowanie
 
 W tym katalogu uruchom `go test ./...` oraz

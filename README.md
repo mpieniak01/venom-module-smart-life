@@ -11,7 +11,7 @@ Instalacje używające kontenera nadal mogą uruchamiać istniejący kontener `h
 | Komunikat w Smart Home | Co sprawdzić |
 | --- | --- |
 | **Home Assistant · online** | Venom odczytał listę wybranych encji. Status konkretnego urządzenia znajdziesz na jego karcie. |
-| **Home Assistant nie odpowiada** | Sprawdź Docker Desktop i stan kontenera `home-assistant`. Panel Home Assistanta jest pod adresem [127.0.0.1:8123](http://127.0.0.1:8123/). |
+| **Home Assistant nie odpowiada** | W trybie natywnym zajrzyj do `home-assistant-launch.log` w katalogu danych. W trybie kontenerowym sprawdź stan kontenera `home-assistant`. Panel Home Assistanta jest pod adresem [127.0.0.1:8123](http://127.0.0.1:8123/). |
 | **Home Assistant odrzucił token Venoma** | Sprawdź token dostępu Home Assistanta zapisany po stronie backendu. |
 | **Home Assistant odpowiada błędem** | Otwórz jego panel i sprawdź stan integracji Xiaomi Home. |
 | **Panel nie może odczytać danych z Venoma** | Sprawdź lokalny backend Venoma. |
@@ -40,13 +40,22 @@ Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartoś�
 
 ## Obraz z kamery
 
-Smart Life może przechwycić pojedynczą klatkę z C500 Pro przez [adapter bezpośredni](tools/c500-snapshot/README.md). Home Assistant dostarcza zdarzenia, w tym wykrycie osoby w strefie, a Smart Life przechowuje tylko ostatni wynik w pamięci.
+Smart Life może przechwycić pojedynczą klatkę z C500 Pro przez [adapter bezpośredni](tools/c500-snapshot/README.md). Home Assistant dostarcza zdarzenia, w tym wykrycie osoby w strefie, a Smart Life przechowuje ostatnią klatkę i wynik w pamięci. Przechwytywanie wymaga FFmpeg w środowisku backendu. Analiza korzysta z lokalnego Ollama na `127.0.0.1:11434` i modelu `gemma4:e4b`. Model można pobrać poleceniem `ollama pull gemma4:e4b`.
 
 ## Decyzja architektoniczna
 
 Home Assistant pozostaje centralą urządzeń, a Venom jest panelem codziennego sterowania. Zakończyliśmy projekt Google Home Bridge, gdy oficjalna integracja Xiaomi Home w Home Assistancie pozwoliła potwierdzić sterowanie fizyczną Lampką z Venoma.
 
 ## Natywny Home Assistant w Ubuntu-Venom
+
+Do wspólnego startu i bezpiecznego zapisu historii przy zamknięciu użyj wersji Venoma zawierającej [poprawkę zamykania backendu](https://github.com/mpieniak01/Venom/pull/654). Home Assistant 2026.12.0 wymaga Pythona 3.14.2 lub nowszego.
+
+```bash
+runtime="$HOME/.local/share/venom/home-assistant"
+install -d -m 700 "$runtime" "$runtime/config"
+python3.14 -m venv "$runtime/venv"
+"$runtime/venv/bin/python" -m pip install 'homeassistant==2026.12.0'
+```
 
 Pole `native_home_assistant` w lokalnym pliku `~/.config/venom/smart-home.json` wskazuje plik wykonywalny Home Assistanta i jego katalog danych. Obie ścieżki są bezwzględne. W Ubuntu-Venom używamy osobnego środowiska `~/.local/share/venom/home-assistant/venv` i katalogu danych `~/.local/share/venom/home-assistant/config`.
 
