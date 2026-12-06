@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
+import { CameraControls } from "./camera-controls";
 import { CameraDetails } from "./camera-details";
 import { api, brightnessPercent, displayMode, type DetailsCopy, type Device, type Metric } from "./devices";
 
@@ -19,6 +20,8 @@ type DeviceInfoResponse = {
 };
 
 type DeviceInfoProps = {
+  initialLive?: boolean;
+  initialExpanded?: boolean;
   device: Device;
   devices: Device[];
   copy: DetailsCopy;
@@ -152,13 +155,16 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
   );
 }
 
-export function DeviceInfo({ device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange }: DeviceInfoProps) {
+export function DeviceInfo({
+  device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, initialLive, initialExpanded,
+}: DeviceInfoProps) {
   const historyRequested = useRef(false);
-  const [cameraExpanded, setCameraExpanded] = useState(false);
+  const [manualExpansion, setCameraExpanded] = useState<boolean>();
+  const cameraExpanded = manualExpansion ?? Boolean(initialExpanded);
 
   return (
     <Dialog open={open} onOpenChange={value => {
-      if (!value) setCameraExpanded(false);
+      if (!value) setCameraExpanded(undefined);
       onOpenChange(value);
     }}>
       {mobile ? (
@@ -201,11 +207,15 @@ export function DeviceInfo({ device, devices, copy, language, states, onHistory,
           <DialogDescription className="sr-only">{copy.moreInfo.title}</DialogDescription>
         </DialogHeader>
         {open && device.device_type === "camera" && <CameraDetails key={device.entity_id} entityId={device.entity_id}
-          language={language} expanded={cameraExpanded} setExpanded={setCameraExpanded} />}
+          language={language} canLive={device.camera_live} cameraOn={device.state === "on"} initialLive={initialLive}
+          expanded={cameraExpanded} setExpanded={setCameraExpanded} />}
+        {open && device.camera_controls && <CameraControls key={"controls:" + device.entity_id}
+          entityId={device.entity_id} language={language} />}
         {open && !cameraExpanded && <InfoReadings device={device} devices={devices} copy={copy} language={language} states={states} />}
         {!cameraExpanded && <div>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             historyRequested.current = true;
+            setCameraExpanded(undefined);
             onOpenChange(false);
           }}>
             <HistoryIcon aria-hidden className="h-4 w-4" />{copy.history}

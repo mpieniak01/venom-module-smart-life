@@ -21,7 +21,21 @@ from venom_core.api.transport_access import is_localhost_request, require_operat
 from venom_core.core.module_data_policy import ensure_module_mutation_allowed
 
 from .activity import router as activity_router
-from .camera_analysis import CameraAnalysisConfig, CameraAnalysisView, CameraMonitor
+from .camera_analysis import (
+    CameraAnalysisConfig,
+    CameraAnalysisView,
+    CameraMonitor,
+    capture_process,
+)
+from .camera_control import (
+    CameraCommand,
+    CameraControlConfig,
+    CameraControlResult,
+    CameraControlState,
+    plan_camera_command,
+    read_camera_controls,
+)
+from .camera_live import CameraLive, CameraMovement
 from .ha_socket import HomeAssistantSocketError, daily_energy, state_changes
 from .ha_startup import (
     NativeHomeAssistantConfig,
@@ -103,6 +117,7 @@ class DeviceConfig(BaseModel):
     television: TelevisionConfig | None = None
     device_type: DeviceType | None = None
     camera_analysis: CameraAnalysisConfig | None = None
+    camera_control: CameraControlConfig | None = None
     brightness_members: list[LightId] = Field(default_factory=list)
     details: list[DetailEntityConfig] = Field(default_factory=list, max_length=24)
 
@@ -113,6 +128,10 @@ class DeviceConfig(BaseModel):
             raise ValueError("Media players require explicit television control")
         if self.camera_analysis is not None and self.device_type != "camera":
             raise ValueError("Camera analysis can only be configured for a camera")
+        if self.camera_control is not None and (
+            self.device_type != "camera" or not self.entity_id.startswith("switch.")
+        ):
+            raise ValueError("Camera controls require a configured camera power switch")
         return self
 
 
@@ -198,6 +217,8 @@ class DeviceState(BaseModel):
     power_control: bool = False
     state: str
     device_type: DeviceType | None = None
+    camera_controls: bool = False
+    camera_live: bool = False
     vacuum_actions: list[VacuumAction] = Field(default_factory=list)
     vacuum_mode: SelectState | None = None
     energy_history: bool = False
@@ -397,6 +418,9 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(
+                    *(monitor.live.close() for monitor in monitors.values() if monitor.live),
+                )
     finally:
         startup.cancel()
         with suppress(asyncio.CancelledError):
@@ -608,6 +632,8 @@ async def read_device(client: httpx.AsyncClient, device: DeviceConfig) -> Device
         power_control=device.power_control,
         state=state,
         device_type=device.device_type,
+        camera_controls=device.camera_control is not None,
+        camera_live=device.camera_analysis is not None and device.camera_analysis.live_view,
         vacuum_actions=vacuum_actions,
         vacuum_mode=select_state(*await read_entity(client, device.vacuum_mode))
         if device.vacuum_control and device.vacuum_mode else None,
@@ -1001,6 +1027,38 @@ async def apply_scene(
     return {"accepted": True}
 
 
+def camera_settings(device: DeviceConfig) -> CameraControlConfig:
+    if device.camera_control is None:
+        raise HTTPException(404, detail="camera_control_not_configured")
+    return device.camera_control
+
+
+@router.get("/devices/{entity_id}/camera-control")
+async def camera_control_state(entity_id: EntityId, response: Response) -> CameraControlState:
+    config, token = load_config()
+    settings = camera_settings(configured_device(config, entity_id))
+    response.headers["Cache-Control"] = "private, no-store"
+    async with home_assistant_client(token) as client:
+        return await read_camera_controls(client, entity_id, settings, read_entity)
+
+
+@router.post("/devices/{entity_id}/camera-control")
+async def control_camera(entity_id: EntityId, request: CameraCommand) -> CameraControlResult:
+    config, token = load_config()
+    settings = camera_settings(configured_device(config, entity_id))
+    async with home_assistant_client(token) as client:
+        current = await read_camera_controls(client, entity_id, settings, read_entity)
+        service, data, matches = plan_camera_command(settings, current, request)
+        await query(client, "POST", f"services/{service}", json=data)
+        for attempt in range(5):
+            if attempt:
+                await asyncio.sleep(0.35)
+            current = await read_camera_controls(client, entity_id, settings, read_entity)
+            if matches(current):
+                return CameraControlResult(state=current, confirmed=True)
+        return CameraControlResult(state=current, confirmed=False)
+
+
 @router.get("/devices/{entity_id}/camera-analysis", response_model_exclude={"image"})
 async def camera_analysis_state(
     entity_id: EntityId, request: Request, response: Response,
@@ -1027,6 +1085,40 @@ async def camera_analysis_frame(
         base64.b64decode(view.image), media_type="image/jpeg",
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+async def powered_camera_live(entity_id: str, request: Request) -> CameraLive:
+    monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
+    monitor = monitors.get(entity_id)
+    if monitor is None or monitor.live is None:
+        raise HTTPException(404, detail="camera_live_not_configured")
+    _, token = load_config()
+    async with home_assistant_client(token) as client:
+        power, _ = await read_entity(client, entity_id)
+    if power != "on":
+        raise HTTPException(409, detail="camera_control_unavailable")
+    return monitor.live
+
+
+@router.get("/devices/{entity_id}/camera-analysis/live")
+async def camera_live_view(entity_id: EntityId, request: Request) -> StreamingResponse:
+    live = await powered_camera_live(entity_id, request)
+    return StreamingResponse(
+        live.stream(), media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/devices/{entity_id}/camera-analysis/move")
+async def camera_move(
+    entity_id: EntityId, request: Request, movement: CameraMovement,
+) -> dict[str, bool]:
+    live = await powered_camera_live(entity_id, request)
+    try:
+        await live.move(movement.direction, capture_process)
+    except (OSError, TimeoutError, ValueError):
+        raise HTTPException(502, detail="camera_movement_unavailable") from None
+    return {"accepted": True}
 
 
 @router.get("/events")

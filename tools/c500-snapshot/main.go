@@ -1,8 +1,10 @@
-// c500-snapshot reads one HEVC key frame from a Xiaomi C500 Pro and exits.
+// c500-snapshot reads video and sends manual movement commands to a Xiaomi C500 Pro.
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -169,19 +171,148 @@ func capture(cfg settings, writer io.Writer) error {
 	return errors.New("camera delivered no HEVC key frame")
 }
 
-func run(args []string, out io.Writer) error {
-	if len(args) != 1 {
-		return errors.New("usage: c500-snapshot <settings.json>")
+func movement(direction string) uint32 {
+	switch direction {
+	case "left":
+		return 1
+	case "right":
+		return 2
+	case "up":
+		return 3
+	case "down":
+		return 4
 	}
-	cfg, err := loadSettings(args[0])
+	return 0
+}
+
+func sendMovement(client *miss.Client, operation uint32) error {
+	const motorCommand uint32 = 0x112
+	data := binary.BigEndian.AppendUint32(nil, motorCommand)
+	return client.WriteCommand(fmt.Appendf(data, `{"operation":%d}`, operation))
+}
+
+func stopVideo(client *miss.Client) {
+	_ = client.SetDeadline(time.Now().Add(time.Second))
+	_ = client.StopMedia()
+	_ = client.Close()
+}
+
+func startVideo(cfg settings) (*miss.Client, error) {
+	client, err := connectCamera(cfg)
+	if err != nil {
+		return nil, err
+	}
+	_ = client.SetDeadline(time.Now().Add(10 * time.Second))
+	if err = client.StartMedia("0", "2", "0"); err != nil {
+		_ = client.Close()
+		return nil, errors.New("camera video start failed")
+	}
+	return client, nil
+}
+
+func move(cfg settings, operation uint32) error {
+	client, err := startVideo(cfg)
 	if err != nil {
 		return err
 	}
-	return capture(cfg, out)
+	defer stopVideo(client)
+	if err = sendMovement(client, operation); err != nil {
+		return errors.New("camera movement failed")
+	}
+	time.Sleep(250 * time.Millisecond)
+	return nil
+}
+
+func live(cfg settings, input io.Reader, out io.Writer) error {
+	client, err := startVideo(cfg)
+	if err != nil {
+		return err
+	}
+	defer stopVideo(client)
+	done := make(chan struct{})
+	go func() {
+		for {
+			if _, _, err := client.Conn.ReadCommand(); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer func() {
+			close(done)
+			_ = client.SetDeadline(time.Now())
+		}()
+		commands := bufio.NewScanner(input)
+		for commands.Scan() {
+			if operation := movement(commands.Text()); operation != 0 {
+				if err := sendMovement(client, operation); err != nil {
+					fmt.Fprintln(os.Stderr, "camera movement failed")
+					return
+				}
+			}
+		}
+	}()
+
+	var frames keyFrameReader
+	started := false
+	for {
+		_ = client.SetDeadline(time.Now().Add(10 * time.Second))
+		select {
+		case <-done:
+			return nil
+		default:
+		}
+		packet, err := client.ReadPacket()
+		if err != nil {
+			return errors.New("camera video interrupted")
+		}
+		if packet.CodecID != hevcCodecID {
+			continue
+		}
+		data := packet.Payload
+		if !started {
+			data = frames.appendPacket(data)
+			started = data != nil
+		}
+		if started {
+			if _, err := out.Write(data); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func run(args []string, input io.Reader, out io.Writer) error {
+	switch {
+	case len(args) == 1:
+		cfg, err := loadSettings(args[0])
+		if err != nil {
+			return err
+		}
+		return capture(cfg, out)
+	case len(args) == 2 && args[0] == "--live":
+		cfg, err := loadSettings(args[1])
+		if err != nil {
+			return err
+		}
+		return live(cfg, input, out)
+	case len(args) == 3 && args[0] == "--move":
+		operation := movement(args[1])
+		if operation == 0 {
+			return errors.New("unsupported camera direction")
+		}
+		cfg, err := loadSettings(args[2])
+		if err != nil {
+			return err
+		}
+		return move(cfg, operation)
+	default:
+		return errors.New("usage: c500-snapshot [--live | --move direction] <settings.json>")
+	}
 }
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

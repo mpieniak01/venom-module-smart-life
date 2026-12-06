@@ -21,6 +21,8 @@ export type Device = {
   state: string;
   power_control: boolean;
   device_type?: "camera" | "outlet" | null;
+  camera_controls?: boolean;
+  camera_live?: boolean;
   vacuum_actions?: VacuumAction[];
   vacuum_mode?: { mode: string | null; options: string[] } | null;
   energy_history?: boolean;
@@ -90,7 +92,7 @@ export const detailsCopy = {
     devices: "Urządzenia", history: "Historia", device: "Urządzenie", range: "Zakres",
     day: "24 godziny", week: "7 dni", reading: "Pobieram historię…", empty: "Brak zapisów w tym okresie.",
     failed: "Nie udało się odczytać historii.", choose: "Wybierz urządzenie.", time: "Czas",
-    value: "Wartość", measure: "Pomiar", state: "Stan", mode: "Tryb pracy", customColor: "Własny kolor", cameraStatus: "Praca kamery", cameraDetailsHint: "Kliknij nazwę kamery, aby otworzyć szczegóły.",
+    value: "Wartość", measure: "Pomiar", state: "Stan", mode: "Tryb pracy", customColor: "Własny kolor", cameraStatus: "Praca kamery",
     brightness: "Jasność", color: "Kolor", temperature: "Temperatura barwowa", unavailable: "Niedostępne",
     pending: "Zmiana w toku…", chart: "Trend PM2.5", lightActivity: "Aktywność światła", retry: "Ponów",
     metrics: { pm25: "PM2.5", filter_life: "Pozostało filtra",
@@ -126,7 +128,7 @@ export const detailsCopy = {
     devices: "Devices", history: "History", device: "Device", range: "Range",
     day: "24 hours", week: "7 days", reading: "Loading history…", empty: "No records in this range.",
     failed: "History could not be loaded.", choose: "Choose a device.", time: "Time",
-    value: "Value", measure: "Reading", state: "State", mode: "Mode", customColor: "Custom color", cameraStatus: "Camera operation", cameraDetailsHint: "Select the camera name to open its details.",
+    value: "Value", measure: "Reading", state: "State", mode: "Mode", customColor: "Custom color", cameraStatus: "Camera operation",
     brightness: "Brightness", color: "Color", temperature: "Color temperature", unavailable: "Unavailable",
     pending: "Applying…", chart: "PM2.5 trend", lightActivity: "Light activity", retry: "Retry",
     metrics: { pm25: "PM2.5", filter_life: "Filter life",
@@ -160,7 +162,7 @@ export const detailsCopy = {
     devices: "Geräte", history: "Verlauf", device: "Gerät", range: "Zeitraum",
     day: "24 Stunden", week: "7 Tage", reading: "Verlauf wird geladen…", empty: "Keine Einträge im Zeitraum.",
     failed: "Der Verlauf konnte nicht geladen werden.", choose: "Gerät auswählen.", time: "Zeit",
-    value: "Wert", measure: "Messwert", state: "Zustand", mode: "Modus", customColor: "Eigene Farbe", cameraStatus: "Kamerabetrieb", cameraDetailsHint: "Wähle den Kameranamen, um die Details zu öffnen.",
+    value: "Wert", measure: "Messwert", state: "Zustand", mode: "Modus", customColor: "Eigene Farbe", cameraStatus: "Kamerabetrieb",
     brightness: "Helligkeit", color: "Farbe", temperature: "Farbtemperatur", unavailable: "Nicht verfügbar",
     pending: "Wird angewendet…", chart: "PM2.5-Verlauf", lightActivity: "Lichtaktivität", retry: "Erneut versuchen",
     metrics: { pm25: "PM2.5", filter_life: "Filterlebensdauer",
