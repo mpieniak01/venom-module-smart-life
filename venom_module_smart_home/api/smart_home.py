@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import math
 import os
 import re
@@ -13,15 +14,20 @@ from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from venom_core.api.transport_access import is_localhost_request, require_operator_request
 from venom_core.core.module_data_policy import ensure_module_mutation_allowed
 
 from .activity import router as activity_router
+from .camera_analysis import CameraAnalysisConfig, CameraAnalysisView, CameraMonitor
 from .ha_socket import HomeAssistantSocketError, daily_energy, state_changes
-from .ha_startup import start_home_assistant
+from .ha_startup import (
+    NativeHomeAssistantConfig,
+    run_native_home_assistant,
+    start_home_assistant,
+)
 from .weather import router as weather_router
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -96,6 +102,7 @@ class DeviceConfig(BaseModel):
     purifier: PurifierConfig | None = None
     television: TelevisionConfig | None = None
     device_type: DeviceType | None = None
+    camera_analysis: CameraAnalysisConfig | None = None
     brightness_members: list[LightId] = Field(default_factory=list)
     details: list[DetailEntityConfig] = Field(default_factory=list, max_length=24)
 
@@ -104,6 +111,8 @@ class DeviceConfig(BaseModel):
     def check_television(self) -> DeviceConfig:
         if (self.television is not None) != self.entity_id.startswith("media_player."):
             raise ValueError("Media players require explicit television control")
+        if self.camera_analysis is not None and self.device_type != "camera":
+            raise ValueError("Camera analysis can only be configured for a camera")
         return self
 
 
@@ -128,6 +137,7 @@ class SceneConfig(BaseModel):
 
 class SmartHomeConfig(BaseModel):
     devices: list[DeviceConfig] = Field(min_length=1)
+    native_home_assistant: NativeHomeAssistantConfig | None = None
     scenes: dict[SceneKey, SceneConfig] = Field(default_factory=dict, max_length=20)
 
 
@@ -344,23 +354,49 @@ async def start_configured_home_assistant() -> None:
         ensure_module_mutation_allowed(
             module_id="smart_home", operation_name="start_home_assistant"
         )
-        _, token = load_config()
+        config, token = load_config()
     except (PermissionError, HTTPException):
         return
     async with home_assistant_client(token) as client:
-        await start_home_assistant(client)
+        if config.native_home_assistant is None:
+            await start_home_assistant(client)
+        else:
+            await run_native_home_assistant(client, config.native_home_assistant)
 
 
 @asynccontextmanager
-async def smart_home_lifespan(_app: object) -> AsyncIterator[None]:
+async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
     flag = os.getenv("NEXT_PUBLIC_FEATURE_SMART_HOME", "").strip().lower()
     if flag not in {"1", "true", "yes", "on"}:
         yield
         return
 
+    app.state.smart_life_camera_monitors = {}
     startup = asyncio.create_task(start_configured_home_assistant())
     try:
-        yield
+        try:
+            config, token = load_config()
+        except HTTPException:
+            yield
+            return
+        monitors = {
+            device.entity_id: CameraMonitor(device.camera_analysis, device.entity_id)
+            for device in config.devices if device.camera_analysis is not None
+        }
+        if not monitors:
+            yield
+            return
+        app.state.smart_life_camera_monitors = monitors
+        async with home_assistant_client(token) as client:
+            tasks = [
+                asyncio.create_task(monitor.listen(client, token)) for monitor in monitors.values()
+            ]
+            try:
+                yield
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         startup.cancel()
         with suppress(asyncio.CancelledError):
@@ -963,6 +999,34 @@ async def apply_scene(
             }
             await query(client, "POST", "services/scene/apply", json={"entities": entities})
     return {"accepted": True}
+
+
+@router.get("/devices/{entity_id}/camera-analysis", response_model_exclude={"image"})
+async def camera_analysis_state(
+    entity_id: EntityId, request: Request, response: Response,
+) -> CameraAnalysisView:
+    monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
+    monitor = monitors.get(entity_id)
+    if monitor is None:
+        raise HTTPException(404, detail="camera_analysis_not_configured")
+    response.headers["Cache-Control"] = "private, no-store"
+    return monitor.view
+
+
+
+@router.get("/devices/{entity_id}/camera-analysis/frame")
+async def camera_analysis_frame(
+    entity_id: EntityId, captured_at: datetime, request: Request,
+) -> Response:
+    monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
+    monitor = monitors.get(entity_id)
+    view = monitor.view if monitor is not None else None
+    if view is None or view.image is None or view.captured_at != captured_at:
+        raise HTTPException(404, detail="camera_frame_unavailable")
+    return Response(
+        base64.b64decode(view.image), media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @router.get("/events")
