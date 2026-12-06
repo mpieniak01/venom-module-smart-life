@@ -384,7 +384,11 @@ def _prefer_sleep_sessions(rows: Iterable[sqlite3.Row]) -> Iterator[sqlite3.Row]
         if row["value"] is None:
             continue
         details = json.loads(row["details"])
-        key = (details.get("origin"), row["start_at"])
+        origin = details.get("origin")
+        if not origin:
+            yield row
+            continue
+        key = (origin, row["start_at"])
         # One writer can send a shorter and an extended record for the same sleep.
         # Prefer the completed, longer record without removing either from session details.
         rank = (not details.get("partial", False), row["end_at"] or "", row["source_updated"] or 0)
