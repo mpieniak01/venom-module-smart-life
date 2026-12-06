@@ -1,6 +1,6 @@
 # Smart Life w Venomie
 
-Moduł udostępnia panel `/smart-life` i pobiera bieżące stany przez lokalne API Home Assistanta pod adresem `http://127.0.0.1:8123`.
+Moduł udostępnia panel `/smart-life` oraz widok **Pilot** w Czacie 2.0 pod adresem `/chat2/pilot`. Bieżące stany pobiera przez lokalne API Home Assistanta pod adresem `http://127.0.0.1:8123`.
 
 ## Codzienna obsługa
 
@@ -16,7 +16,7 @@ Home Assistant może działać i zapisywać historię po zamknięciu Venoma. Po 
 | **Home Assistant odpowiada błędem** | Otwórz jego panel i sprawdź stan integracji Xiaomi Home. |
 | **Panel nie może odczytać danych z Venoma** | Sprawdź lokalny backend Venoma. |
 
-Panel odświeża stany po zdarzeniach Home Assistanta przekazywanych przez backend. Po utracie strumienia przechodzi na odczyt przez REST co 10 sekund, gdy karta jest widoczna. Przy utracie połączenia ukrywa poprzednie stany i blokuje przełączniki do udanego odczytu. Przycisk **Odśwież** pozwala sprawdzić połączenie od razu.
+Panel odświeża stany po zdarzeniach Home Assistanta przekazywanych przez backend. Po utracie strumienia przechodzi na odczyt przez REST co 10 sekund, gdy karta jest widoczna. Przy utracie połączenia ukrywa poprzednie stany i blokuje sterowanie urządzeniami do udanego odczytu. Przycisk **Odśwież** pozwala sprawdzić połączenie od razu.
 
 ## Sekcje panelu
 
@@ -28,12 +28,14 @@ i prefiksu API `/api/v1/smart-home`.
 
 ## Urządzenia i historia
 
-Na telefonie główne akcje są po lewej stronie karty, a nazwa otwiera szczegóły po prawej. Strzałka rozwija sterowanie jednej karty naraz. Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartość o wielkość ruchu. Pionowy gest nad suwakiem przewija listę.
+W Pilocie przy szerokości widoku do 800 px dotknięcie karty zmienia zasilanie obsługiwanego urządzenia. Zielone podświetlenie oznacza, że urządzenie jest włączone. Lewa strzałka rozwija opcje jednej karty naraz, jeśli są dostępne, a prawa otwiera szczegóły. W desktopowym Pilocie zasilaniem steruje osobny przełącznik. Na szerokim ekranie dostępne opcje są od razu widoczne na karcie. Samodzielny panel Smart Life korzysta z osobnych przełączników przy każdej szerokości.
 
-- **Urządzenia** pokazują stan i szczegóły dostępne w Home Assistancie. Przełącznik zasilania obok nazwy jest zielony, gdy urządzenie działa, i szary, gdy jest wyłączone. Na włączonym świetle ustaw jasność, wybierz próbkę RGB albo zmień temperaturę barwową. Panel reaguje od razu. W trakcie wysyłania polecenia można dalej regulować światło, a włącznik zachowuje kolor stanu zasilania. Po odpowiedzi panel wysyła najnowszą oczekującą wartość. Jasność używa skali Home Assistanta od 1 do 255 i pokazuje 100% po odczycie 255. Dla grupy z `brightness_members` panel pokazuje odczyty poszczególnych żarówek.
+Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartość o wielkość ruchu. Pionowy gest nad suwakiem przewija listę.
+
+- **Urządzenia** pokazują stan i szczegóły dostępne w Home Assistancie. Na włączonym świetle ustaw jasność, wybierz próbkę RGB albo zmień temperaturę barwową. Panel reaguje od razu. W trakcie wysyłania polecenia można dalej regulować światło. Po odpowiedzi panel wysyła najnowszą oczekującą wartość. Jasność używa skali Home Assistanta od 1 do 255 i pokazuje 100% po odczycie 255. Dla grupy z `brightness_members` panel pokazuje odczyty poszczególnych żarówek.
 - Na karcie **Oczyszczacz powietrza** można zmienić tryb oraz odczytać PM2.5, procent życia filtra, czas użycia i pozostałe dni. Lista trybów zależy od urządzenia. Wartość 0% to odczyt czujnika.
-- Karta **Monitoring** ma przełącznik pracy kamery obok nazwy. Steruje właściwością `on` w usłudze Xiaomi Camera Control. Obecna integracja Home Assistanta udostępnia ustawienia kamery bez źródła obrazu. Gniazdko oczyszczacza ma przełącznik zasilania. Odkurzacz pokazuje akcje dostępne dla bieżącego stanu, m.in. rozpoczęcie lub wznowienie sprzątania, pauzę, stop i powrót do bazy.
-- Kliknięcie nazwy urządzenia otwiera okno z odczytami i czasem ostatniej zmiany stanu. Z tego okna można przejść do historii wybranego urządzenia.
+- Karta **Monitoring** pozwala sterować właściwością `on` w usłudze Xiaomi Camera Control. Obecna integracja Home Assistanta udostępnia ustawienia kamery bez źródła obrazu. Gniazdko oczyszczacza obsługuje włączanie i wyłączanie. Odkurzacz pokazuje akcje dostępne dla bieżącego stanu, m.in. rozpoczęcie lub wznowienie sprzątania, pauzę, stop i powrót do bazy.
+- W desktopowym Pilocie i w samodzielnym Smart Life okno szczegółów otwiera kliknięcie nazwy. Okno pokazuje odczyty i czas ostatniej zmiany stanu. Z tego okna można przejść do historii wybranego urządzenia.
 - W zakładce **Historia** wybierz urządzenie i zakres **24 godziny** lub **7 dni**. Dla oczyszczacza lista obejmuje stan, tryb i zapisane pomiary. Karta wykresu pokazuje trend PM2.5. Dla świateł karta aktywności przedstawia zapisane włączenia i wyłączenia, z przerwami w okresach bez odczytu. Wykres pojawia się, gdy w zakresie jest co najmniej jeden zapis stanu włączenia lub wyłączenia. Dostępność zapisów zależy od konfiguracji i retencji historii Home Assistanta. Monitoring pokazuje zdarzenia ruchu i głośnego dźwięku, H40 odczyty akumulatora, a gniazdko moc, licznik i dostępne dobowe zużycie energii.
 
 ## Decyzja architektoniczna
@@ -62,7 +64,7 @@ Home Assistant pozostaje centralą urządzeń, a Venom jest panelem codziennego 
 }
 ```
 
-`power_control` pozwala włączać i wyłączać skonfigurowane encje `light` i `switch`. Dla odkurzacza dodaj `vacuum_control: true` do wpisu w `devices`, aby udostępnić jego akcje. Po poleceniu moduł odczytuje stan z Home Assistanta i pokazuje, czy został potwierdzony. Aby pokazać przełącznik kamery, dodaj encję `switch` wystawioną przez integrację Xiaomi z `device_type: "camera"` i `power_control: true`.
+`power_control` pozwala włączać i wyłączać skonfigurowane encje `light` i `switch`. Dla odkurzacza dodaj `vacuum_control: true` do wpisu w `devices`, aby udostępnić jego akcje. Po poleceniu moduł odczytuje stan z Home Assistanta i pokazuje, czy został potwierdzony. Aby udostępnić sterowanie kamerą, dodaj encję `switch` wystawioną przez integrację Xiaomi z `device_type: "camera"` i `power_control: true`.
 
 W czacie i głosie Venoma Full polecenia „włącz lampkę”, „zgaś lampkę” oraz pytanie „czy lampka świeci?” używają nazwy z panelu. Możesz też wpisać `/dom wlacz lampke` lub `/dom stan Lampka`. Polskie znaki są opcjonalne we wpisywanym poleceniu. Dodatkowe nazwy urządzenia można wpisać w `conversation_aliases`, np. `["światło na biurku"]`. Wystarczy jedna pisownia aliasu. Polecenia sterujące wymagają dostępu operatora i obsługi zasilania przez urządzenie.
 

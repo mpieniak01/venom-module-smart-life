@@ -24,10 +24,11 @@ type DeviceInfoProps = {
   language: string;
   states: Record<string, string>;
   onHistory: () => void;
+  mobile: boolean;
   icon: ReactNode;
 };
 
-function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceInfoProps, "onHistory" | "icon">) {
+function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceInfoProps, "onHistory" | "mobile" | "icon">) {
   const [info, setInfo] = useState<DeviceInfoResponse | "error">();
   const [attempt, setAttempt] = useState(0);
   const label = copy.moreInfo;
@@ -148,22 +149,31 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
   );
 }
 
-export function DeviceInfo({ device, devices, copy, language, states, onHistory, icon }: DeviceInfoProps) {
+export function DeviceInfo({ device, devices, copy, language, states, onHistory, mobile, icon }: DeviceInfoProps) {
   const [open, setOpen] = useState(false);
   const historyRequested = useRef(false);
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <h2 className="min-w-0 flex-1 font-semibold text-theme-primary">
+      {mobile ? (
         <DialogTrigger asChild>
-          <button type="button" title={copy.moreInfo.title}
-            className="inline-flex max-w-full items-center gap-1 rounded text-left hover:text-violet-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">
-            {icon}
-            <span data-smart-home-device-label>{device.name}</span>
-            <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-theme-muted" />
-          </button>
+          <Button type="button" variant="ghost" icon className="size-11 rounded-lg p-0"
+            aria-label={device.name + " · " + copy.moreInfo.title} title={copy.moreInfo.title}>
+            <ChevronRight aria-hidden className="size-4" />
+          </Button>
         </DialogTrigger>
-      </h2>
+      ) : (
+        <h2 className="min-w-0 flex-1 font-semibold text-theme-primary">
+          <DialogTrigger asChild>
+            <button type="button" title={copy.moreInfo.title}
+              className="inline-flex max-w-full items-center gap-1 rounded text-left hover:text-violet-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">
+              {icon}
+              <span data-smart-home-device-label>{device.name}</span>
+              <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-theme-muted" />
+            </button>
+          </DialogTrigger>
+        </h2>
+      )}
       <DialogContent style={{
         width: "calc(100% - 2rem)", maxHeight: "min(85dvh, 46rem)", overflowY: "auto",
         backgroundColor: "var(--bg-base, #031627)", borderColor: "var(--ui-border)",

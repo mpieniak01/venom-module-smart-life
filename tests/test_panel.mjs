@@ -77,6 +77,81 @@ function mockFetch(t, handler) {
     : handler(...args));
 }
 
+test("uses tappable cards only in the mobile Pilot and restores desktop controls on resize", async (t) => {
+  const mediaDescriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  t.after(() => {
+    cleanup();
+    if (mediaDescriptor) Object.defineProperty(window, "matchMedia", mediaDescriptor);
+    else Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  const viewport = new window.EventTarget();
+  viewport.matches = true;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: query => {
+      assert.equal(query, "(max-width: 800px)");
+      return viewport;
+    },
+  });
+
+  let lamp = {
+    entity_id: "light.test", name: "Lampka", power_control: true, state: "off",
+    light: { brightness: null, brightness_pct: null, member_brightness: {}, brightness_supported: true,
+      rgb_supported: false, rgb: null, kelvin: null, min_kelvin: null, max_kelvin: null },
+  };
+  const writes = [];
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([lamp]);
+    if (path.endsWith("/details")) return Response.json({
+      state: lamp.state, readings: [], last_changed: "2026-12-03T08:30:00Z",
+    });
+    assert.ok(path.endsWith("/light.test/power"));
+    const command = JSON.parse(request.body);
+    writes.push(command);
+    lamp = { ...lamp, state: command.state };
+    return Response.json({ confirmed: true, device: lamp });
+  });
+
+  const powerLabel = { name: "Lampka · Zasilanie" };
+  render(createElement("div", { "data-module-presentation": "embedded" }, createElement(SmartHomePage)));
+  const card = await screen.findByRole("button", powerLabel);
+  assert.equal(screen.queryByRole("switch", powerLabel), null);
+  assert.equal(card.getAttribute("aria-pressed"), "false");
+  fireEvent.click(within(card).getByText("Lampka"));
+  await waitFor(() => assert.equal(card.getAttribute("aria-pressed"), "true"));
+  assert.equal(card.hasAttribute("data-active"), true);
+
+  const options = screen.getByRole("button", { name: "Lampka · Sterowanie" });
+  const panel = document.getElementById(options.getAttribute("aria-controls"));
+  assert.equal(panel.hidden, true);
+  fireEvent.click(options);
+  assert.equal(panel.hidden, false);
+
+  act(() => {
+    viewport.matches = false;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  assert.equal(screen.queryByRole("button", powerLabel), null);
+  assert.equal(screen.getByRole("switch", powerLabel).getAttribute("aria-checked"), "true");
+  assert.ok(screen.getByRole("button", { name: "Lampka", exact: true }));
+  assert.equal(panel.hidden, false);
+
+  act(() => {
+    viewport.matches = true;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  assert.ok(screen.getByRole("button", powerLabel));
+  fireEvent.click(screen.getByRole("button", { name: "Lampka · Szczegóły urządzenia" }));
+  const dialog = await screen.findByRole("dialog", { name: "Lampka" });
+  await within(dialog).findByText("Ostatnia zmiana stanu");
+  assert.deepEqual(writes, [{ state: "on" }]);
+
+  cleanup();
+  render(createElement(SmartHomePage));
+  assert.ok(await screen.findByRole("switch", powerLabel));
+});
+
 test("shows Home Assistant availability and refreshes controls after recovery", async (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
   t.after(() => {
