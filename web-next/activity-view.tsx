@@ -37,16 +37,15 @@ function SleepSessions({ sessions, copy, language, timezone }: {
   timezone: string;
 }) {
   const [picked, setPicked] = useState("");
-  const key = (item: SleepSession) => item.source + "/" + item.start;
-  const session = sessions.find(item => key(item) === picked) ?? sessions[0];
+  const session = sessions.find(item => item.id === picked) ?? sessions[0];
   const date = new Intl.DateTimeFormat(language, { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
 
   return (
     <div className="space-y-3">
       {sessions.length > 1 && <label className="grid min-w-0 grid-cols-1 gap-1 text-sm text-theme-secondary">
         {copy.sleepNight}
-        <select className={selectClass + " w-full min-w-0"} value={key(session)} onChange={event => setPicked(event.target.value)}>
-          {sessions.map(item => <option key={key(item)} value={key(item)}>
+        <select className={selectClass + " w-full min-w-0"} value={session.id} onChange={event => setPicked(event.target.value)}>
+          {sessions.map(item => <option key={item.id} value={item.id}>
             {date.format(new Date(item.end))} · {activitySourceLabel(item, copy)}
           </option>)}
         </select>
