@@ -1376,3 +1376,149 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
   const nextDaySlider = await screen.findByRole("slider", { name: "Godzina na osi doby" });
   assert.equal(nextDaySlider.getAttribute("aria-valuetext"), "00:05");
 });
+
+
+test("keeps the Monitoring thumbnail inside the mobile Pilot tile", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  t.after(() => {
+    cleanup();
+    if (descriptor) Object.defineProperty(window, "matchMedia", descriptor);
+    else Reflect.deleteProperty(window, "matchMedia");
+  });
+  const viewport = new window.EventTarget();
+  viewport.matches = true;
+  Object.defineProperty(window, "matchMedia", { configurable: true, value: () => viewport });
+  mockFetch(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([
+      { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+        device_type: "camera", camera_live: true },
+    ]);
+    if (path.endsWith("/camera-analysis")) return Response.json({
+      status: "ready", captured_at: "2026-12-06T20:00:00Z", model: "gemma4:e4b", readability: "readable",
+    });
+    if (path.endsWith("/details")) return Response.json({ state: "on", readings: [] });
+    return Response.json([]);
+  });
+  render(createElement("div", { "data-module-presentation": "embedded" }, createElement(SmartHomePage)));
+
+  const power = await screen.findByRole("button", { name: "Monitoring · Praca kamery" });
+  const tile = power.closest("[data-smart-home-device-card]");
+  const thumbnail = await within(tile).findByRole("button", { name: "Otwórz szczegóły kamery" });
+  assert.equal(power.contains(thumbnail), false);
+  assert.equal(within(tile).getByRole("img").getAttribute("alt"), "Klatka przekazana do analizy");
+  fireEvent.click(thumbnail);
+  assert.ok(await screen.findByRole("dialog"));
+});
+
+test("shows live preview and arrows in the Monitoring accordion and in enlarged details", async (t) => {
+  t.after(cleanup);
+  const camera = {
+    entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+    device_type: "camera", camera_controls: true, camera_live: true,
+  };
+  const state = {
+    camera_on: true, presets: [{ id: 1, name: "Biurko" }, { id: 2, name: "Drzwi" }],
+    active_preset: 1, preset_available: true, patrol: false, patrol_mode: "Panoramic Cruise",
+    patrol_modes: ["Panoramic Cruise", "Fixed Point Cruise"], human_tracking: false,
+    recording_mode: "Motion Record", recording_modes: ["No Record", "Motion Record", "All Record"],
+  };
+  const commands = [];
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([camera]);
+    if (path.endsWith("/details")) return Response.json({ state: "on", readings: [] });
+    if (path.endsWith("/camera-analysis")) return Response.json({
+      status: "ready", captured_at: "2026-12-06T20:00:00Z", model: "gemma4:e4b", readability: "readable",
+    });
+    if (path.endsWith("/camera-analysis/move")) {
+      assert.equal(request.method, "POST");
+      commands.push(JSON.parse(request.body));
+      return Response.json({ accepted: true });
+    }
+    if (path.endsWith("/camera-control")) {
+      if (request?.method !== "POST") return Response.json(state);
+      const command = JSON.parse(request.body);
+      commands.push(command);
+      if (command.action === "preset") state.active_preset = command.position;
+      if (command.action === "patrol") state.patrol = command.enabled;
+      if (command.action === "patrol_mode") state.patrol_mode = command.mode;
+      if (command.action === "human_tracking") state.human_tracking = command.enabled;
+      if (command.action === "recording_mode") state.recording_mode = command.mode;
+      return Response.json({ state, confirmed: true });
+    }
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const toggle = await screen.findByRole("button", { name: "Monitoring · Sterowanie" });
+  const panel = document.getElementById(toggle.getAttribute("aria-controls"));
+  const preview = within(panel);
+  const liveImage = { name: "Podgląd na żywo" };
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(preview.queryByRole("img", liveImage), null);
+  assert.equal(screen.queryByRole("button", liveImage), null);
+
+  fireEvent.click(toggle);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.match(preview.getByRole("img", liveImage).getAttribute("src"), /camera-analysis\/live$/);
+  for (const name of ["W lewo", "W górę", "W dół", "W prawo"]) {
+    assert.ok(preview.getByRole("button", { name }));
+  }
+  fireEvent.click(preview.getByRole("button", { name: "W prawo" }));
+  await waitFor(() => assert.deepEqual(commands.at(-1), { direction: "right" }));
+  fireEvent.click(toggle);
+  assert.equal(panel.querySelector('img[src$="/live"]'), null);
+
+  fireEvent.click(toggle);
+  fireEvent.click(preview.getByRole("button", { name: "Powiększ obraz" }));
+  const dialog = await screen.findByRole("dialog");
+  const controls = within(dialog);
+  assert.equal(dialog.style.maxWidth, "58rem");
+  assert.equal(panel.querySelector('img[src$="/live"]'), null);
+  const presets = await controls.findByRole("combobox", { name: "Zapisana pozycja" });
+  fireEvent.change(presets, { target: { value: "2" } });
+  fireEvent.click(controls.getByRole("button", { name: "Ustaw" }));
+  await controls.findByText("Home Assistant przyjął polecenie.");
+  fireEvent.change(controls.getByRole("combobox", { name: "Tryb patrolu" }), {
+    target: { value: "Fixed Point Cruise" },
+  });
+  await controls.findByText("Home Assistant potwierdził ustawienie.");
+  const patrol = controls.getByRole("switch", { name: "Patrol" });
+  fireEvent.click(patrol);
+  await waitFor(() => assert.equal(patrol.checked, true));
+  const tracking = controls.getByRole("switch", { name: "Śledzenie człowieka" });
+  fireEvent.click(tracking);
+  await waitFor(() => assert.equal(tracking.checked, true));
+  const recording = controls.getByRole("combobox", { name: "Nagrywanie w kamerze" });
+  fireEvent.change(recording, { target: { value: "All Record" } });
+  await waitFor(() => assert.equal(recording.value, "All Record"));
+  assert.match(controls.getByRole("img", { name: "Podgląd na żywo" }).getAttribute("src"), /camera-analysis\/live$/);
+  fireEvent.click(controls.getByRole("button", { name: "W lewo" }));
+  await waitFor(() => assert.deepEqual(commands.at(-1), { direction: "left" }));
+  fireEvent.click(controls.getByRole("button", { name: "Zatrzymaj podgląd" }));
+  const zoom = await controls.findByRole("slider", { name: /Zoom cyfrowy/ });
+  fireEvent.change(zoom, { target: { value: "3" } });
+  assert.equal(controls.getByRole("img", { name: "Klatka przekazana do analizy" }).style.transform, "scale(3)");
+  fireEvent.click(controls.getByRole("button", { name: "Resetuj zoom" }));
+  assert.equal(controls.getByRole("img", { name: "Klatka przekazana do analizy" }).style.transform, "scale(1)");
+  assert.deepEqual(commands, [
+    { direction: "right" },
+    { action: "preset", position: 2 },
+    { action: "patrol_mode", mode: "Fixed Point Cruise" },
+    { action: "patrol", enabled: true },
+    { action: "human_tracking", enabled: true },
+    { action: "recording_mode", mode: "All Record" },
+    { direction: "left" },
+  ]);
+  fireEvent.click(controls.getByRole("button", { name: "Zamknij" }));
+  await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
+  assert.ok(preview.getByRole("img", liveImage));
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Monitoring", exact: true }));
+  const details = within(await screen.findByRole("dialog"));
+  fireEvent.click(details.getByRole("button", liveImage));
+  assert.ok(details.getByRole("img", liveImage));
+  assert.ok(details.getByRole("button", { name: "W lewo" }));
+  const imageButton = details.getByRole("button", { name: "Powiększ obraz" });
+  fireEvent.click(imageButton);
+  assert.equal(imageButton.getAttribute("aria-expanded"), "true");
+  assert.equal(document.activeElement, imageButton);
+});

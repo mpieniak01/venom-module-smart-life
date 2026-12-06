@@ -42,6 +42,29 @@ Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartoś�
 
 Smart Life może przechwycić pojedynczą klatkę z C500 Pro przez [adapter bezpośredni](tools/c500-snapshot/README.md). Home Assistant dostarcza zdarzenia, w tym wykrycie osoby w strefie, a Smart Life przechowuje ostatnią klatkę i wynik w pamięci. Przechwytywanie wymaga FFmpeg w środowisku backendu. Analiza korzysta z lokalnego Ollama na `127.0.0.1:11434` i modelu `gemma4:e4b`. Model można pobrać poleceniem `ollama pull gemma4:e4b`.
 
+### Podgląd, ruch i nagrywanie C500 Pro
+
+Rozwiń kartę **Monitoring**, aby zobaczyć bieżący obraz z kamery i sterować strzałkami. Kliknięcie obrazu otwiera większy podgląd w szczegółach, gdzie dostępne są również strzałki i wynik ostatniej analizy. Venom współdzieli sesję między widzami i zamyka ją po zamknięciu ostatniego podglądu. Analiza Gemmą nadal uruchamia się po wykryciu osoby w strefie.
+
+W szczegółach strzałki obok zoomu obracają kamerę i zmieniają jej nachylenie. Do strzałek i podglądu ustaw `"live_view": true` w `camera_analysis` i zbuduj aktualny adapter C500 Pro. Suwak 1×–6× powiększa obraz w panelu.
+
+W szczegółach **Monitoringu** możesz wybrać zapisaną pozycję obiektywu, ustawić tryb patrolu i włączyć patrol lub automatyczne śledzenie człowieka. Obiekt `camera_control` dodaj do wpisu kamery obok `camera_analysis`, używając identyfikatorów encji z integracji Xiaomi Home. Encje `Fav Area` i `Active Fav Area` udostępniają nazwy i indeksy pozycji zapisanych w Xiaomi Home.
+
+```json
+{
+  "camera_control": {
+    "presets": "text.monitoring_fav_area",
+    "active_preset": "number.monitoring_active_fav_area",
+    "patrol": "switch.monitoring_cruise",
+    "patrol_mode": "select.monitoring_cruise_mode",
+    "human_tracking": "switch.monitoring_human_tracking",
+    "recording_mode": "select.monitoring_recording_mode"
+  }
+}
+```
+
+Opcjonalne pole `recording_mode` wskazuje encję `Recording Mode` z integracji Xiaomi Home. Umożliwia wybór zapisu ciągłego, zapisu po wykryciu ruchu lub wyłączenie zapisu. Zanotowany tryb dotyczy zapisu samej kamery i korzysta z nośnika obsługiwanego przez kamerę.
+
 ## Decyzja architektoniczna
 
 Home Assistant pozostaje centralą urządzeń, a Venom jest panelem codziennego sterowania. Zakończyliśmy projekt Google Home Bridge, gdy oficjalna integracja Xiaomi Home w Home Assistancie pozwoliła potwierdzić sterowanie fizyczną Lampką z Venoma.

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .camera_live import CameraLive
 from .ha_socket import state_changes
 
 MODEL = "gemma4:e4b"
@@ -35,6 +36,7 @@ class CameraAnalysisConfig(BaseModel):
     rtsp_url: Annotated[str, Field(max_length=250)] | None = None
     snapshot_executable: Path | None = None
     snapshot_config: Path | None = None
+    live_view: bool = False
     ffmpeg_executable: Annotated[str, Field(min_length=1, max_length=400)] = "ffmpeg"
 
     @field_validator("rtsp_url")
@@ -54,6 +56,8 @@ class CameraAnalysisConfig(BaseModel):
     @model_validator(mode="after")
     def validate_capture_source(self) -> CameraAnalysisConfig:
         direct = self.snapshot_executable is not None or self.snapshot_config is not None
+        if self.live_view and not direct:
+            raise ValueError("Live camera preview requires a direct camera source")
         if not direct:
             if self.rtsp_url is None:
                 raise ValueError("A camera analysis source is required")
@@ -154,6 +158,13 @@ class CameraMonitor:
         self.camera_entity = camera_entity
         self.view = CameraAnalysisView()
         self.last_event: datetime | None = None
+        self.live = (
+            CameraLive(
+                str(config.snapshot_executable), str(config.snapshot_config),
+                config.ffmpeg_executable,
+            )
+            if config.live_view else None
+        )
 
     async def read_state(self, client: httpx.AsyncClient, entity: str) -> dict:
         response = await client.get(f"states/{entity}")
@@ -166,6 +177,8 @@ class CameraMonitor:
             self.read_state(client, self.config.event_entity_id),
         )
         if power.get("state") != "on":
+            if self.live:
+                await self.live.close()
             self.view = CameraAnalysisView(
                 status="camera_off" if power.get("state") == "off" else "ha_unavailable",
             )
@@ -195,7 +208,10 @@ class CameraMonitor:
         start = clock.time()
         self.view = CameraAnalysisView(status="capturing", event_type=event_type, event_at=event_at)
         try:
-            jpeg = await capture_jpeg(self.config)
+            if self.live:
+                jpeg = await self.live.snapshot(lambda: capture_jpeg(self.config))
+            else:
+                jpeg = await capture_jpeg(self.config)
         except (OSError, TimeoutError, ValueError):
             self.view.status = "stream_error"
             return
@@ -231,5 +247,7 @@ class CameraMonitor:
                         await self.update(client, armed_at)
             except (httpx.HTTPError, ValueError):
                 pass
+            if self.live:
+                await self.live.close()
             self.view = CameraAnalysisView(status="ha_unavailable")
             await asyncio.sleep(5)

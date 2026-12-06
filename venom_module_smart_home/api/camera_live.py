@@ -1,0 +1,182 @@
+"""One on-demand, in-memory preview session per camera."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+Direction = Literal["left", "right", "up", "down"]
+MAX_JPEG = 512_000
+FRAME_TIMEOUT = 15
+
+
+class CameraMovement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Direction
+
+
+@dataclass
+class _Preview:
+    task: asyncio.Task[None] | None = None
+    process: asyncio.subprocess.Process | None = None
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    frame: bytes | None = None
+    serial: int = 0
+    viewers: int = 0
+
+    def publish(self, frame: bytes) -> None:
+        self.frame = frame
+        self.serial += 1
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+    async def next_frame(self, after: int) -> tuple[int, bytes]:
+        while True:
+            if self.task is None or self.task.done() or self.task.cancelling():
+                raise ValueError("Camera preview ended")
+            if self.serial > after and self.frame is not None:
+                return self.serial, self.frame
+            await asyncio.wait_for(self.changed.wait(), timeout=FRAME_TIMEOUT)
+
+
+async def _stop(process: asyncio.subprocess.Process, *, graceful: bool = False) -> None:
+    if graceful and process.stdin is not None:
+        process.stdin.close()
+        with suppress(TimeoutError):
+            await asyncio.wait_for(process.wait(), timeout=2)
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+
+
+class CameraLive:
+    def __init__(self, executable: str, config: str, ffmpeg: str) -> None:
+        self.executable = executable
+        self.config = config
+        self.ffmpeg = ffmpeg
+        self.lock = asyncio.Lock()
+        self.commands = asyncio.Lock()
+        self._preview: _Preview | None = None
+
+    async def _produce(self, preview: _Preview) -> None:
+        async with self.lock:
+            camera = encoder = None
+            try:
+                read_fd, write_fd = os.pipe()
+                try:
+                    encoder = await asyncio.create_subprocess_exec(
+                        self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-probesize", "32768", "-analyzeduration", "0", "-threads", "2",
+                        "-f", "hevc", "-i", "pipe:0",
+                        "-an", "-vf", "fps=5,scale=960:-2", "-threads", "1",
+                        "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
+                        stdin=read_fd, stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL, limit=MAX_JPEG,
+                    )
+                    camera = await asyncio.create_subprocess_exec(
+                        self.executable, "--live", self.config,
+                        stdin=asyncio.subprocess.PIPE, stdout=write_fd,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    preview.process = camera
+                finally:
+                    os.close(read_fd)
+                    os.close(write_fd)
+
+                assert encoder.stdout is not None
+                while True:
+                    frame = await asyncio.wait_for(
+                        encoder.stdout.readuntil(b"\xff\xd9"), FRAME_TIMEOUT,
+                    )
+                    if len(frame) <= MAX_JPEG and frame.startswith(b"\xff\xd8"):
+                        preview.publish(frame)
+            except (OSError, EOFError, asyncio.LimitOverrunError, TimeoutError):
+                return
+            finally:
+                preview.process = None
+                preview.frame = None
+                # Discard buffered JPEGs so the encoder can exit after the camera closes the pipe.
+                if encoder is not None and encoder.stdout is not None:
+                    discard = asyncio.create_task(encoder.stdout.read())
+                else:
+                    discard = None
+                try:
+                    if camera is not None:
+                        await _stop(camera, graceful=True)
+                    if encoder is not None:
+                        await _stop(encoder)
+                finally:
+                    if discard is not None:
+                        await discard
+
+    def _active(self) -> _Preview | None:
+        preview = self._preview
+        if preview and preview.task and not (preview.task.done() or preview.task.cancelling()):
+            return preview
+        return None
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        preview = self._active()
+        if preview is None:
+            preview = _Preview()
+            task = asyncio.create_task(self._produce(preview))
+            task.add_done_callback(lambda _: preview.changed.set())
+            preview.task = task
+            self._preview = preview
+
+        preview.viewers += 1
+        try:
+            serial = 0
+            while True:
+                serial, frame = await preview.next_frame(serial)
+                header = (
+                    "--frame\r\nContent-Type: image/jpeg\r\n"
+                    f"Content-Length: {len(frame)}\r\n\r\n"
+                )
+                yield header.encode("ascii") + frame + b"\r\n"
+        except (ValueError, TimeoutError):
+            return
+        finally:
+            preview.viewers -= 1
+            if preview.viewers == 0 and preview.task and not preview.task.cancelling():
+                preview.task.cancel()
+                preview.changed.set()
+
+    async def snapshot(self, capture: Callable[[], Awaitable[bytes]]) -> bytes:
+        preview = self._active()
+        if preview:
+            try:
+                _, frame = await preview.next_frame(preview.serial)
+                return frame
+            except (ValueError, TimeoutError):
+                pass
+        async with self.lock:
+            return await capture()
+
+    async def move(self, direction: Direction, execute: Callable[..., Awaitable[bytes]]) -> None:
+        async with self.commands:
+            preview = self._active()
+            if preview:
+                await preview.next_frame(0)
+                process = preview.process
+                if process is not None and process.stdin is not None:
+                    process.stdin.write(direction.encode("ascii") + b"\n")
+                    await asyncio.wait_for(process.stdin.drain(), FRAME_TIMEOUT)
+                    return
+            async with self.lock:
+                await execute(self.executable, "--move", direction, self.config)
+
+    async def close(self) -> None:
+        if self._preview and self._preview.task:
+            task = self._preview.task
+            if not task.cancelling():
+                task.cancel()
+                self._preview.changed.set()
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
