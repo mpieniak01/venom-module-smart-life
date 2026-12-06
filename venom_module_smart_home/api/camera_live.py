@@ -29,6 +29,7 @@ class _Preview:
     frame: bytes | None = None
     serial: int = 0
     viewers: int = 0
+    ending: bool = False
 
     def publish(self, frame: bytes) -> None:
         self.frame = frame
@@ -38,7 +39,7 @@ class _Preview:
 
     async def next_frame(self, after: int) -> tuple[int, bytes]:
         while True:
-            if self.task is None or self.task.done() or self.task.cancelling():
+            if self.ending or self.task is None or self.task.done() or self.task.cancelling():
                 raise ValueError("Camera preview ended")
             if self.serial > after and self.frame is not None:
                 return self.serial, self.frame
@@ -54,6 +55,33 @@ async def _stop(process: asyncio.subprocess.Process, *, graceful: bool = False) 
         with suppress(ProcessLookupError):
             process.kill()
         await process.wait()
+
+
+async def _discard_output(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65_536):
+        pass
+
+
+async def _stop_preview(
+    camera: asyncio.subprocess.Process | None,
+    encoder: asyncio.subprocess.Process | None,
+) -> None:
+    # Drain bounded chunks so waiting for FFmpeg cannot stall on a full stdout pipe.
+    discard = (
+        asyncio.create_task(_discard_output(encoder.stdout))
+        if encoder is not None and encoder.stdout is not None else None
+    )
+    try:
+        try:
+            if camera is not None:
+                await _stop(camera, graceful=True)
+        finally:
+            if encoder is not None:
+                await _stop(encoder)
+    finally:
+        if discard is not None:
+            discard.cancel()
+            await asyncio.gather(discard, return_exceptions=True)
 
 
 class CameraLive:
@@ -100,25 +128,27 @@ class CameraLive:
             except (OSError, EOFError, asyncio.LimitOverrunError, TimeoutError):
                 return
             finally:
+                preview.ending = True
                 preview.process = None
                 preview.frame = None
-                # Discard buffered JPEGs so the encoder can exit after the camera closes the pipe.
-                if encoder is not None and encoder.stdout is not None:
-                    discard = asyncio.create_task(encoder.stdout.read())
-                else:
-                    discard = None
+                preview.changed.set()
+                cleanup = asyncio.create_task(_stop_preview(camera, encoder))
                 try:
-                    if camera is not None:
-                        await _stop(camera, graceful=True)
-                    if encoder is not None:
-                        await _stop(encoder)
-                finally:
-                    if discard is not None:
-                        await discard
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    # Keep the camera lock until both children have exited, even if a viewer leaves.
+                    while not cleanup.done():
+                        with suppress(asyncio.CancelledError):
+                            await asyncio.shield(cleanup)
+                    cleanup.result()
+                    raise
 
     def _active(self) -> _Preview | None:
         preview = self._preview
-        if preview and preview.task and not (preview.task.done() or preview.task.cancelling()):
+        if (
+            preview and not preview.ending and preview.task
+            and not (preview.task.done() or preview.task.cancelling())
+        ):
             return preview
         return None
 
@@ -150,13 +180,14 @@ class CameraLive:
                 preview.changed.set()
 
     async def snapshot(self, capture: Callable[[], Awaitable[bytes]]) -> bytes:
-        preview = self._active()
-        if preview:
+        deadline = asyncio.get_running_loop().time() + FRAME_TIMEOUT
+        while preview := self._active():
             try:
-                _, frame = await preview.next_frame(preview.serial)
-                return frame
-            except (ValueError, TimeoutError):
-                pass
+                async with asyncio.timeout_at(deadline):
+                    _, frame = await preview.next_frame(preview.serial)
+                    return frame
+            except ValueError:
+                continue
         async with self.lock:
             return await capture()
 

@@ -5,6 +5,7 @@ import sys
 from contextlib import aclosing
 from pathlib import Path
 
+from venom_module_smart_home.api import camera_live
 from venom_module_smart_home.api.camera_live import CameraLive
 
 
@@ -36,21 +37,138 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
         return b""
 
     async def exercise() -> None:
-        async with asyncio.timeout(8):
-            async with aclosing(live.stream()) as first:
-                assert b"\xff\xd8initial\xff\xd9" in await anext(first)
-                async with aclosing(live.stream()) as second:
-                    assert b"\xff\xd8initial\xff\xd9" in await anext(second)
-                    pending = asyncio.create_task(live.snapshot(fallback))
-                    await asyncio.sleep(0)
-                    await live.move("left", fallback)
-                    assert b"\xff\xd8left\xff\xd9" in await anext(second)
-                    assert await pending == b"\xff\xd8left\xff\xd9"
-                    assert b"\xff\xd8left\xff\xd9" in await anext(first)
-                await live.move("up", fallback)
-                assert b"\xff\xd8up\xff\xd9" in await anext(first)
+        try:
+            async with asyncio.timeout(8):
+                async with aclosing(live.stream()) as first:
+                    assert b"\xff\xd8initial\xff\xd9" in await anext(first)
+                    async with aclosing(live.stream()) as second:
+                        assert b"\xff\xd8initial\xff\xd9" in await anext(second)
+                        pending = asyncio.create_task(live.snapshot(fallback))
+                        await asyncio.sleep(0)
+                        await live.move("left", fallback)
+                        assert b"\xff\xd8left\xff\xd9" in await anext(second)
+                        assert await pending == b"\xff\xd8left\xff\xd9"
+                        assert b"\xff\xd8left\xff\xd9" in await anext(first)
+                    await live.move("up", fallback)
+                    assert b"\xff\xd8up\xff\xd9" in await anext(first)
+                async with live.lock:
+                    pass
+                await live.move("right", fallback)
+        finally:
             await live.close()
-            assert not live.lock.locked()
-            await live.move("right", fallback)
+
+    asyncio.run(exercise())
+
+
+
+def test_viewer_cancellation_waits_for_both_preview_processes(tmp_path, monkeypatch):
+    camera = executable(
+        tmp_path / "camera",
+        "import sys, time\n"
+        "print('initial', flush=True)\n"
+        "for direction in sys.stdin:\n"
+        "    print(direction.strip(), flush=True)\n"
+        "time.sleep(60)\n",
+    )
+    encoder = executable(
+        tmp_path / "encoder",
+        "import sys, time\n"
+        "sys.stdin.buffer.readline()\n"
+        "sys.stdout.buffer.write(b'\\xff\\xd8initial\\xff\\xd9')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.stdin.buffer.readline()\n"
+        "sys.stdout.close()\n"
+        "import os\n"
+        "os.close(1)\n"
+        "time.sleep(60)\n",
+    )
+    live = CameraLive(camera, "test-config", encoder)
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    stopped = []
+    stop = camera_live._stop
+
+    async def pause_stop(process, *, graceful=False):
+        if graceful:
+            cleanup_started.set()
+            await release_cleanup.wait()
+        await stop(process)
+        stopped.append(process)
+
+    async def fallback(*_args):
+        raise AssertionError("Expected movement to use the preview process")
+
+    monkeypatch.setattr(camera_live, "_stop", pause_stop)
+
+    async def exercise():
+        try:
+            async with asyncio.timeout(8):
+                async with aclosing(live.stream()) as stream:
+                    assert b"\xff\xd8initial\xff\xd9" in await anext(stream)
+                    await live.move("right", fallback)
+                    await cleanup_started.wait()
+                assert live.lock.locked()
+                release_cleanup.set()
+                async with live.lock:
+                    assert len(stopped) == 2
+                    assert all(process.returncode is not None for process in stopped)
+        finally:
+            release_cleanup.set()
+            await live.close()
+
+    asyncio.run(exercise())
+
+
+def test_snapshot_switches_to_new_preview_when_previous_viewer_leaves(monkeypatch):
+    live = CameraLive("camera", "test-config", "ffmpeg")
+    waiting_on_old = asyncio.Event()
+    waiting_on_new = asyncio.Event()
+    old_ended = asyncio.Event()
+
+    async def produce(preview):
+        async with live.lock:
+            preview.publish(b"initial")
+            await asyncio.Future()
+
+    async def fallback():
+        raise AssertionError("A new preview has a fresh frame")
+
+    async def old_frame(_after):
+        waiting_on_old.set()
+        await old_ended.wait()
+        raise ValueError("Camera preview ended")
+
+    monkeypatch.setattr(live, "_produce", produce)
+
+    async def exercise():
+        pending = None
+        try:
+            async with asyncio.timeout(4):
+                async with aclosing(live.stream()) as first:
+                    assert b"initial" in await anext(first)
+                    assert live._preview is not None
+                    monkeypatch.setattr(live._preview, "next_frame", old_frame)
+                    pending = asyncio.create_task(live.snapshot(fallback))
+                    await waiting_on_old.wait()
+                async with aclosing(live.stream()) as second:
+                    assert b"initial" in await anext(second)
+                    preview = live._preview
+                    assert preview is not None
+                    original = preview.next_frame
+
+                    async def new_frame(after):
+                        waiting_on_new.set()
+                        return await original(after)
+
+                    monkeypatch.setattr(preview, "next_frame", new_frame)
+                    old_ended.set()
+                    await waiting_on_new.wait()
+                    preview.publish(b"fresh frame")
+                    assert await pending == b"fresh frame"
+        finally:
+            if pending is not None:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+            await live.close()
 
     asyncio.run(exercise())
