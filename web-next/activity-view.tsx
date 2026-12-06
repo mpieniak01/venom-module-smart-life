@@ -40,13 +40,22 @@ function SleepSessions({ sessions, copy, language, timezone }: {
   const session = sessions.find(item => item.id === picked) ?? sessions[0];
   const date = new Intl.DateTimeFormat(language, { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
 
+  const occurrences = new Map<string, number>();
+  const options = sessions.map(item => {
+    const duration = item.value == null ? copy.noValue : formatValue(item.value, "min", language);
+    const label = date.format(new Date(item.end)) + " · " + activitySourceLabel(item, copy) + " · " + duration;
+    const count = (occurrences.get(label) ?? 0) + 1;
+    occurrences.set(label, count);
+    return { id: item.id, label: count > 1 ? label + " (" + count + ")" : label };
+  });
+
   return (
     <div className="space-y-3">
       {sessions.length > 1 && <label className="grid min-w-0 grid-cols-1 gap-1 text-sm text-theme-secondary">
         {copy.sleepNight}
         <select className={selectClass + " w-full min-w-0"} value={session.id} onChange={event => setPicked(event.target.value)}>
-          {sessions.map(item => <option key={item.id} value={item.id}>
-            {date.format(new Date(item.end))} · {activitySourceLabel(item, copy)}
+          {options.map(item => <option key={item.id} value={item.id}>
+            {item.label}
           </option>)}
         </select>
       </label>}

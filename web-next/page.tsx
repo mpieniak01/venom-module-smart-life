@@ -131,6 +131,7 @@ export default function SmartHomePage() {
     weather: { full: weather.tab, short: weather.shortTab },
   };
   const [historyDevice, setHistoryDevice] = useState("");
+  const [openDetails, setOpenDetails] = useState<string>();
   const [expandedDevice, setExpandedDevice] = useState<string>();
   const [period, setPeriod] = useState<Period>("24h");
   const [historyRevision, setHistoryRevision] = useState(0);
@@ -630,7 +631,8 @@ export default function SmartHomePage() {
           );
           const deviceInfo = (
             <DeviceInfo device={device} devices={allDevices} copy={details} language={language} states={copy.states}
-              mobile={mobilePilot}
+              mobile={mobilePilot} open={openDetails === device.entity_id}
+              onOpenChange={open => setOpenDetails(open ? device.entity_id : undefined)}
               icon={<Icon className={!issue && powerOn ? "h-5 w-5 shrink-0 text-amber-400" : "h-5 w-5 shrink-0 text-theme-muted"} aria-hidden />}
               onHistory={() => {
                 setHistoryDevice(device.entity_id);

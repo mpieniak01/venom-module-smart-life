@@ -145,6 +145,11 @@ test("uses tappable cards only in the mobile Pilot and restores desktop controls
   fireEvent.click(screen.getByRole("button", { name: "Lampka · Szczegóły urządzenia" }));
   const dialog = await screen.findByRole("dialog", { name: "Lampka" });
   await within(dialog).findByText("Ostatnia zmiana stanu");
+  act(() => {
+    viewport.matches = false;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  await within(await screen.findByRole("dialog", { name: "Lampka" })).findByText("Ostatnia zmiana stanu");
   assert.deepEqual(writes, [{ state: "on" }]);
 
   cleanup();
@@ -1318,6 +1323,7 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
   let now = Date.parse("2026-12-06T22:58:00Z");
   t.mock.method(Date, "now", () => now);
   const requested = [];
+  let failRefresh = false;
   t.mock.method(globalThis, "fetch", async path => {
     const url = new URL(path, "http://localhost");
     if (path.endsWith("/devices")) return Response.json([]);
@@ -1328,7 +1334,7 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
     assert.ok(url.pathname.endsWith("/weather/astronomy"));
     const day = url.searchParams.get("day");
     requested.push(day);
-    if (requested.length === 1) return Response.json({}, { status: 503 });
+    if (requested.length === 1 || failRefresh) return Response.json({}, { status: 503 });
     const start = Date.parse(day + "T00:00:00+01:00");
     return Response.json(astronomyFixture(day, {
       start, count: 288, phases: [{ code: 0, time: start + 420_000 }, { code: 1, time: start + 3_600_000 }],
@@ -1358,4 +1364,15 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
   fireEvent.click(refresh);
   await waitFor(() => assert.deepEqual(requested, ["2026-12-06", "2026-12-06", "2026-12-07", "2026-12-07"]));
   assert.equal(next.getAttribute("aria-valuetext"), "00:10");
+  failRefresh = true;
+  fireEvent.click(refresh);
+  await board.findByText(/Pokazujemy ostatni zapis/);
+  assert.equal(next.getAttribute("aria-valuetext"), "00:10");
+
+  failRefresh = false;
+  now = Date.parse("2026-12-07T23:07:00Z");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => assert.equal(requested.at(-1), "2026-12-08"));
+  const nextDaySlider = await screen.findByRole("slider", { name: "Godzina na osi doby" });
+  assert.equal(nextDaySlider.getAttribute("aria-valuetext"), "00:05");
 });

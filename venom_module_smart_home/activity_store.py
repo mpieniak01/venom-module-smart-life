@@ -418,6 +418,8 @@ def _buckets(
             source = health_sample_source(origin) or source
         if row["day"] is None:
             start, end = row["start_at"], row["end_at"]
+            if metric == "sleep" and (end or start) < from_at:
+                continue
             if start < from_at and metric != "sleep":
                 # A total for an interval cannot be divided accurately at the window boundary.
                 continue
@@ -521,6 +523,7 @@ def _series_points(
 
 
 def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[sqlite3.Row]:
+    # Rank synced sleep variants before applying the reporting window.
     end = _utc_iso(window.now)
     start = _utc_iso(window.start) if window.start else ""
     metrics = tuple(_UNITS)
@@ -531,7 +534,9 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
         return connection.execute(
             f"""
             SELECT * FROM activity_records
-            WHERE day IS NULL AND COALESCE(end_at, start_at) BETWEEN ? AND ?
+            WHERE day IS NULL AND (COALESCE(end_at, start_at) >= ?
+                OR (metric = 'sleep' AND source = 'health_connect'))
+                AND COALESCE(end_at, start_at) <= ?
                 AND (metric IN ({placeholders})
                      OR (source = 'health_connect' AND metric IN ({samples})))
             ORDER BY (metric IN ({samples})) DESC, start_at, external_id
@@ -545,7 +550,9 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
         UNION ALL
         SELECT * FROM activity_records
         WHERE metric IN ({placeholders}) AND day IS NULL AND source != 'archive'
-            AND COALESCE(end_at, start_at) >= ? AND COALESCE(end_at, start_at) <= ?
+            AND (COALESCE(end_at, start_at) >= ?
+                OR (metric = 'sleep' AND source = 'health_connect'))
+            AND COALESCE(end_at, start_at) <= ?
         ORDER BY start_at, external_id
         """,
         (*metrics, window.report_start(), window.today.isoformat(), *metrics, start, end),

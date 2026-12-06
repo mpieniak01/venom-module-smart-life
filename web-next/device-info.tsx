@@ -25,10 +25,12 @@ type DeviceInfoProps = {
   states: Record<string, string>;
   onHistory: () => void;
   mobile: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   icon: ReactNode;
 };
 
-function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceInfoProps, "onHistory" | "mobile" | "icon">) {
+function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceInfoProps, "onHistory" | "mobile" | "icon" | "open" | "onOpenChange">) {
   const [info, setInfo] = useState<DeviceInfoResponse | "error">();
   const [attempt, setAttempt] = useState(0);
   const label = copy.moreInfo;
@@ -149,12 +151,11 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
   );
 }
 
-export function DeviceInfo({ device, devices, copy, language, states, onHistory, mobile, icon }: DeviceInfoProps) {
-  const [open, setOpen] = useState(false);
+export function DeviceInfo({ device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange }: DeviceInfoProps) {
   const historyRequested = useRef(false);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       {mobile ? (
         <DialogTrigger asChild>
           <Button type="button" variant="ghost" icon className="size-11 rounded-lg p-0"
@@ -193,7 +194,7 @@ export function DeviceInfo({ device, devices, copy, language, states, onHistory,
         <div>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             historyRequested.current = true;
-            setOpen(false);
+            onOpenChange(false);
           }}>
             <HistoryIcon aria-hidden className="h-4 w-4" />{copy.history}
           </Button>

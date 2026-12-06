@@ -265,6 +265,29 @@ def test_sleep_total_counts_one_complete_session_per_writer_and_start(tmp_path):
     assert len(data["sleep_sessions"]) == 4
 
 
+def test_sleep_preference_is_consistent_across_local_midnight(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-04T11:00")
+    complete = record(
+        "sleep", "health_connect", "2026-12-03T20:00", 160,
+        end="2026-12-03T22:50", details={"partial": False},
+    )
+    partial = replace(
+        complete, external_id="partial", end=instant("2026-12-03T23:10"),
+        details={"partial": True},
+    )
+    write(path, complete, partial)
+    for period in ("today", "7d"):
+        data = activity_data(path, period, "Europe/Warsaw", now)
+        assert not any(
+            point["day"] == "2026-12-04" and point["value"] is not None
+            for series in data["series"]
+            if series["metric"] == "sleep"
+            for point in series["points"]
+        )
+    assert len(activity_data(path, "7d", "Europe/Warsaw", now)["sleep_sessions"]) == 2
+
+
 def test_all_rolls_up_months_and_tracks_covered_days(tmp_path):
     path = tmp_path / "activity.sqlite3"
     write(

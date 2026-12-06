@@ -93,10 +93,24 @@ export function AstronomyBoard({ language, revision, fallback }: {
   const [now, setNow] = useState(Date.now);
   const today = localWeatherDay(now, "Europe/Warsaw");
   const day = picked ?? today;
+  useEffect(() => {
+    const updateDay = () => {
+      const current = Date.now();
+      setNow(previous => localWeatherDay(current, "Europe/Warsaw") ===
+        localWeatherDay(previous, "Europe/Warsaw") ? previous : current);
+    };
+    updateDay();
+    const timer = window.setInterval(updateDay, 30_000);
+    document.addEventListener("visibilitychange", updateDay);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateDay);
+    };
+  }, [revision]);
   const [body, setBody] = useState<Body>("moon");
   const [mode, setMode] = useState<Mode>("twilight");
   const [selection, select] = useState<{ day: string; index: number }>();
-  const [response, setResponse] = useState<{ day: string; data?: AstroDay }>();
+  const [response, setResponse] = useState<{ day: string; data?: AstroDay; stale?: boolean }>();
   const data = response?.day === day ? response.data : undefined;
   useEffect(() => {
     const controller = new AbortController();
@@ -110,7 +124,8 @@ export function AstronomyBoard({ language, revision, fallback }: {
       }
       if (!controller.signal.aborted) setResponse({ day, data });
     }).catch(() => {
-      if (!controller.signal.aborted) setResponse({ day });
+      if (!controller.signal.aborted) setResponse(previous => previous?.day === day && previous.data
+        ? { ...previous, stale: true } : { day });
     });
     return () => controller.abort();
   }, [day, revision]);
@@ -185,6 +200,7 @@ export function AstronomyBoard({ language, revision, fallback }: {
       </div>
       {controls}
     </header>
+    {response?.stale && <p role="status" className="text-sm text-theme-secondary">{weather.stale}</p>}
     <div className="flex flex-wrap items-center gap-2">
       <Button type="button" size="sm" variant={button(body === "sun")} aria-pressed={body === "sun"}
         onClick={() => setBody("sun")}><Sun aria-hidden />{copy.sun}</Button>
