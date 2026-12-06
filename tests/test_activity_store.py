@@ -221,6 +221,77 @@ def test_24_hour_range_clips_unsplittable_steps_and_keeps_sleep_across_boundary(
     assert data["workouts"][0]["label"] == "outdoor_walking"
 
 
+def test_sleep_session_ids_survive_overlapping_intervals_and_updates(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-04T12:00")
+    first = record("sleep", "health_connect", "2026-12-03T22:00", 420, end="2026-12-04T05:00")
+    second = replace(first, external_id="second", value=400)
+    archived = replace(first, source="archive", value=390)
+    write(path, first, second, archived)
+
+    sessions = activity_data(path, "7d", "Europe/Warsaw", now)["sleep_sessions"]
+    ids = {session["value"]: session["id"] for session in sessions}
+    assert ids.keys() == {420, 400, 390}
+    assert len(set(ids.values())) == 3
+
+    write(path, replace(first, end=instant("2026-12-04T05:15"), value=435))
+    sessions = activity_data(path, "7d", "Europe/Warsaw", now)["sleep_sessions"]
+    assert {session["value"]: session["id"] for session in sessions} == {
+        435: ids[420],
+        400: ids[400],
+        390: ids[390],
+    }
+
+
+def test_sleep_total_counts_one_complete_session_per_writer_and_start(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-04T20:00")
+    details = {"origin": "com.xiaomi.wearable", "partial": False}
+    shorter = record(
+        "sleep", "health_connect", "2026-12-03T22:00", 200, end="2026-12-04T02:00", details=details
+    )
+    complete = replace(shorter, external_id="complete", end=instant("2026-12-04T05:30"), value=400)
+    partial = replace(
+        shorter, external_id="partial", end=instant("2026-12-04T06:00"),
+        value=420, details=details | {"partial": True},
+    )
+    nap = record(
+        "sleep", "health_connect", "2026-12-04T11:00", 25, end="2026-12-04T11:30", details=details
+    )
+    write(path, shorter, complete, partial, nap)
+
+    data = activity_data(path, "7d", "Europe/Warsaw", now)
+    assert by_series(data, "sleep", "health_connect")["points"][-1]["value"] == 425
+    assert len(data["sleep_sessions"]) == 4
+
+
+@pytest.mark.parametrize("origin", ["com.xiaomi.wearable", None])
+def test_sleep_preference_is_consistent_across_local_midnight(tmp_path, origin):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-04T11:00")
+    writer = {"origin": origin} if origin else {}
+    complete = record(
+        "sleep", "health_connect", "2026-12-03T20:00", 160,
+        end="2026-12-03T22:50", details=writer | {"partial": False},
+    )
+    partial = replace(
+        complete, external_id="partial", end=instant("2026-12-03T23:10"),
+        details=writer | {"partial": True},
+    )
+    write(path, complete, partial)
+    for period in ("today", "7d"):
+        data = activity_data(path, period, "Europe/Warsaw", now)
+        totals = [
+            point["value"]
+            for series in data["series"]
+            if series["metric"] == "sleep"
+            for point in series["points"]
+            if point["day"] == "2026-12-04" and point["value"] is not None
+        ]
+        assert totals == ([] if origin else [160])
+    assert len(activity_data(path, "7d", "Europe/Warsaw", now)["sleep_sessions"]) == 2
+
+
 def test_all_rolls_up_months_and_tracks_covered_days(tmp_path):
     path = tmp_path / "activity.sqlite3"
     write(

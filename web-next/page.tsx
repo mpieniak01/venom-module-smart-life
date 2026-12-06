@@ -1,7 +1,7 @@
 "use client";
 
 import { Camera, CheckCircle2, ChevronDown, Fan, Lightbulb, Plug, RefreshCw, Tv, WifiOff } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -28,6 +28,20 @@ type HomeTab = (typeof homeTabs)[number];
 type Area = (typeof areas)[number];
 type PersonalArea = Exclude<Area, "home">;
 const personalAreas = ["activity", "weather"] as const;
+
+const mobilePilotQuery = "(max-width: 800px)";
+
+function subscribeToMobileViewport(onChange: () => void) {
+  const query = window.matchMedia?.(mobilePilotQuery);
+  query?.addEventListener("change", onChange);
+  return () => query?.removeEventListener("change", onChange);
+}
+
+function isMobileViewport() {
+  return window.matchMedia?.(mobilePilotQuery).matches ?? false;
+}
+
+function serverViewport() { return false; }
 
 const messages = {
   pl: {
@@ -88,6 +102,12 @@ const messages = {
 
 export default function SmartHomePage() {
   const { language } = useLanguage();
+  const [embedded, setEmbedded] = useState(false);
+  const mobileViewport = useSyncExternalStore(subscribeToMobileViewport, isMobileViewport, serverViewport);
+  const mobilePilot = embedded && mobileViewport;
+  const detectPresentation = useCallback((section: HTMLElement | null) => {
+    if (section) setEmbedded(Boolean(section.closest('[data-module-presentation="embedded"]')));
+  }, []);
   const copy = messages[language as keyof typeof messages] ?? messages.en;
   const details = detailsCopy[language as keyof typeof detailsCopy] ?? detailsCopy.en;
   const activity = activityCopy(language);
@@ -111,6 +131,7 @@ export default function SmartHomePage() {
     weather: { full: weather.tab, short: weather.shortTab },
   };
   const [historyDevice, setHistoryDevice] = useState("");
+  const [openDetails, setOpenDetails] = useState<string>();
   const [expandedDevice, setExpandedDevice] = useState<string>();
   const [period, setPeriod] = useState<Period>("24h");
   const [historyRevision, setHistoryRevision] = useState(0);
@@ -354,10 +375,21 @@ export default function SmartHomePage() {
   const deviceRows = Math.ceil((visibleDevices.length - 1) / 2);
 
   return (
-    <section aria-labelledby="smart-home-heading" className="space-y-3 sm:space-y-6 sm:p-8">
+    <section ref={detectPresentation} aria-labelledby="smart-home-heading" className="space-y-3 sm:space-y-6 sm:p-8">
       <style>{`
         [data-smart-home-range-track] {
           inset-inline: 0;
+        }
+        [data-smart-home-device-card][data-active] {
+          background-color: color-mix(in srgb, var(--primary) 10%, var(--ui-surface));
+          border-color: color-mix(in srgb, var(--primary) 35%, var(--ui-border));
+        }
+        [data-smart-home-device-card][data-active] [data-smart-home-device-icon] {
+          color: color-mix(in srgb, var(--primary) 72%, var(--text-primary));
+          background-color: color-mix(in srgb, var(--primary) 14%, var(--ui-surface));
+        }
+        button[data-smart-home-device-card]:enabled:hover {
+          border-color: var(--ui-border-strong);
         }
         @media (max-width: 800px) {
           [data-module-presentation="embedded"] [data-smart-life-header]:not([data-active-tab="history"]):not([data-active-tab="weather"]),
@@ -379,13 +411,6 @@ export default function SmartHomePage() {
           }
           [data-module-presentation="embedded"] [data-smart-home-retry] {
             display: inline-flex;
-          }
-          [data-module-presentation="embedded"] [data-smart-home-device-grid] > article {
-            min-block-size: 5rem;
-            padding-block: 0.875rem;
-          }
-          [data-module-presentation="embedded"] [data-smart-home-device-heading] {
-            min-block-size: 3.25rem;
           }
           [data-module-presentation="embedded"] [data-smart-home-range-hit] {
             --smart-home-range-height: 48px;
@@ -571,52 +596,107 @@ export default function SmartHomePage() {
           const powerActionAvailable = !device.television || (powerOn ? tvPower?.can_turn_off : tvPower?.can_turn_on);
           const showPower = device.power_control && powerSupported;
           const controlDisabled = Boolean(issue || pending);
+          const powerDisabled = controlDisabled || !powerAvailable || !powerActionAvailable;
+          const powerLabel = device.name + " · " + (camera ? details.cameraStatus : details.power);
+          const vacuumControls = mobilePilot ? device.vacuum_actions?.length || device.vacuum_mode?.options.length : vacuum;
           const hasExtraControls = Boolean(
-            (device.light && device.power_control) || device.television || vacuum || device.purifier ||
-            device.device_type === "camera"
+            (device.light && device.power_control) || device.television || device.purifier ||
+            vacuumControls || device.device_type === "camera"
           );
           const expanded = expandedDevice === device.entity_id;
           const controlsId = "smart-home-controls-" + device.entity_id;
+          const nameId = "smart-home-name-" + device.entity_id;
+          const stateId = "smart-home-state-" + device.entity_id;
+          const mobileStateLabel = powerAvailable ? copy.states[powerOn ? "on" : "off"] : state;
+          const active = !issue && (powerState ?? device.state) === "on";
+          const setPower = (on: boolean) => void submit(device, { endpoint: "power", data: { state: on ? "on" : "off" } });
+          const cardProps = {
+            "data-smart-home-device-card": "",
+            "data-active": active || undefined,
+            className: "flex min-h-20 w-full items-center gap-2.5 rounded-xl border border-theme bg-theme-surface px-2.5 py-2 text-start text-theme-primary sm:px-3",
+          };
+          const cardContent = (
+            <>
+              <span data-smart-home-device-icon
+                className="grid size-8 shrink-0 place-items-center rounded-lg bg-theme-overlay text-theme-muted">
+                <Icon className="size-5" aria-hidden />
+              </span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                <span id={nameId} className="block font-semibold">{device.name}</span>
+                <span id={stateId} className="mt-0.5 block text-xs font-normal text-theme-secondary">
+                  {issue ? "—" : mobileStateLabel}
+                </span>
+              </span>
+            </>
+          );
+          const deviceInfo = (
+            <DeviceInfo device={device} devices={allDevices} copy={details} language={language} states={copy.states}
+              mobile={mobilePilot} open={openDetails === device.entity_id}
+              onOpenChange={open => setOpenDetails(open ? device.entity_id : undefined)}
+              icon={<Icon className={!issue && powerOn ? "h-5 w-5 shrink-0 text-amber-400" : "h-5 w-5 shrink-0 text-theme-muted"} aria-hidden />}
+              onHistory={() => {
+                setHistoryDevice(device.entity_id);
+                selectTab("history", true);
+              }} />
+          );
+          const vacuumActions = (
+            <VacuumActions device={device} disabled={controlDisabled} copy={details}
+              submit={command => submit(device, command)} />
+          );
+          const disclosure = hasExtraControls && (
+            <Button type="button" variant="ghost" icon className={mobilePilot ? "size-11 rounded-lg p-0" : "h-11 w-11 px-2 lg:hidden"}
+              aria-label={device.name + " · " + copy.controls} aria-expanded={expanded}
+              aria-controls={controlsId}
+              onClick={() => setExpandedDevice(expanded ? undefined : device.entity_id)}>
+              <ChevronDown className={expanded ? "size-4 rotate-180" : "size-4"} aria-hidden />
+            </Button>
+          );
           return (
             <article key={device.entity_id} data-smart-home-primary-tv={device === primaryTv ? true : undefined}
-              className="glass-panel flex items-start rounded-2xl p-3 sm:min-h-36 sm:p-5">
+              className={mobilePilot ? "min-w-0" : "glass-panel flex items-start rounded-2xl p-3 sm:min-h-36 sm:p-5"}>
               <div className="min-w-0 flex-1">
-                <header className="space-y-1">
-                  <div data-smart-home-device-heading className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                    <DeviceInfo device={device} devices={allDevices} copy={details} language={language} states={copy.states}
-                      icon={<Icon className={!issue && powerOn ? "h-5 w-5 shrink-0 text-amber-400" : "h-5 w-5 shrink-0 text-theme-muted"} aria-hidden />}
-                      onHistory={() => {
-                        setHistoryDevice(device.entity_id);
-                        selectTab("history", true);
-                      }} />
-                    <div data-smart-home-device-actions className="flex items-center gap-2">
-                      {showPower && (
-                        <Switch checked={!issue && powerOn} aria-label={device.name + " · " + (camera ? details.cameraStatus : details.power)}
-                          disabled={controlDisabled || !powerAvailable || !powerActionAvailable}
-                          style={!issue && powerAvailable && powerActionAvailable ? { opacity: 1 } : undefined}
-                          onCheckedChange={on => void submit(device, { endpoint: "power", data: { state: on ? "on" : "off" } })} />
+                {mobilePilot ? (
+                  <header className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-1">
+                    {disclosure}
+                    <h2 className="col-start-2 min-w-0" aria-labelledby={nameId}>
+                      {showPower ? (
+                        <button {...cardProps} type="button"
+                          className={cardProps.className + " enabled:cursor-pointer disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--primary)]"}
+                          aria-label={powerLabel} aria-describedby={stateId} aria-pressed={!issue && powerOn}
+                          disabled={powerDisabled} onClick={() => setPower(!powerOn)}>
+                          {cardContent}
+                        </button>
+                      ) : (
+                        <span {...cardProps}>{cardContent}</span>
                       )}
-                      <VacuumActions device={device} disabled={controlDisabled} copy={details}
-                        submit={command => submit(device, command)} />
-                      {hasExtraControls && (
-                        <Button type="button" variant="ghost" icon className="h-11 w-11 px-2 lg:hidden"
-                          aria-label={device.name + " · " + copy.controls} aria-expanded={expanded}
-                          aria-controls={controlsId}
-                          onClick={() => setExpandedDevice(expanded ? undefined : device.entity_id)}>
-                          <ChevronDown className={expanded ? "size-4 rotate-180" : "size-4"} aria-hidden />
-                        </Button>
-                      )}
+                    </h2>
+                    {deviceInfo}
+                  </header>
+                ) : (
+                  <header className="space-y-1">
+                    <div data-smart-home-device-heading className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                      {deviceInfo}
+                      <div data-smart-home-device-actions className="flex items-center gap-2">
+                        {showPower && (
+                          <Switch checked={!issue && powerOn} aria-label={powerLabel} disabled={powerDisabled}
+                            style={!issue && powerAvailable && powerActionAvailable ? { opacity: 1 } : undefined}
+                            onCheckedChange={setPower} />
+                        )}
+                        {vacuumActions}
+                        {disclosure}
+                      </div>
                     </div>
-                  </div>
-                  {!vacuum && (!showPower || !powerAvailable) && (
-                    <p className="text-sm text-theme-secondary">
-                      {camera && device.device_type === "camera" && details.cameraStatus + " · "}{issue ? "—" : state}
-                    </p>
-                  )}
-                </header>
+                    {!vacuum && (!showPower || !powerAvailable) && (
+                      <p className="text-sm text-theme-secondary">
+                        {camera && device.device_type === "camera" && details.cameraStatus + " · "}{issue ? "—" : state}
+                      </p>
+                    )}
+                  </header>
+                )}
                 {hasExtraControls && (
-                  <div id={controlsId}
-                    className={`mt-2 space-y-3 sm:mt-3 ${expanded ? "" : "hidden lg:block"}`}>
+                  <div id={controlsId} hidden={mobilePilot && !expanded}
+                    className={mobilePilot ? "glass-panel mt-2 space-y-3 rounded-xl p-3 sm:p-4" :
+                      `mt-2 space-y-3 sm:mt-3 ${expanded ? "" : "hidden lg:block"}`}>
                     {camera && device.device_type === "camera" && (
                       <p className="rounded-lg border border-theme bg-theme-overlay p-3 text-sm text-theme-muted">
                         {details.cameraUnavailable}
@@ -636,7 +716,7 @@ export default function SmartHomePage() {
                         busy={Boolean(pending)}
                         submit={command => submit(device, command)} />
                     )}
-                    {vacuum && <p className="text-sm text-theme-secondary">{issue ? "—" : state}</p>}
+                    {mobilePilot ? vacuumActions : vacuum && <p className="text-sm text-theme-secondary">{issue ? "—" : state}</p>}
                     {device.vacuum_mode && <VacuumMode device={device} disabled={controlDisabled} copy={details}
                       submit={command => submit(device, command)} />}
                     {device.purifier && (

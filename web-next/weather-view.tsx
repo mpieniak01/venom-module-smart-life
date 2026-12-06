@@ -389,7 +389,7 @@ export function WeatherView({ language, period, day, setPeriod, setDay, revision
           copy={copy} language={language} timezone={timezone} astronomy={astronomy} />)}
       </div>}
       {error !== "denied" && <div className="outdoor-astronomy min-w-0 space-y-3">
-        <AstronomyBoard language={language} today={today}
+        <AstronomyBoard language={language} revision={revision}
           fallback={astronomy && <CurrentWeather row={astronomy} copy={copy} language={language} timezone={timezone} />} />
       </div>}
     </div>

@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
@@ -374,6 +375,29 @@ def _row_bucket_key(row: sqlite3.Row, metric: str, window: _Window) -> date | da
     return timestamp
 
 
+def _prefer_sleep_sessions(rows: Iterable[sqlite3.Row]) -> Iterator[sqlite3.Row]:
+    preferred = {}
+    for row in rows:
+        if row["metric"] != "sleep" or row["source"] != "health_connect" or row["day"] is not None:
+            yield row
+            continue
+        if row["value"] is None:
+            continue
+        details = json.loads(row["details"])
+        origin = details.get("origin")
+        if not origin:
+            yield row
+            continue
+        key = (origin, row["start_at"])
+        # One writer can send a shorter and an extended record for the same sleep.
+        # Prefer the completed, longer record without removing either from session details.
+        rank = (not details.get("partial", False), row["end_at"] or "", row["source_updated"] or 0)
+        previous = preferred.get(key)
+        if previous is None or rank > previous[0]:
+            preferred[key] = rank, row
+    yield from (row for _, row in preferred.values())
+
+
 def _buckets(
     rows: Iterable[sqlite3.Row], window: _Window
 ) -> tuple[
@@ -386,7 +410,7 @@ def _buckets(
     health_origins: dict[str, set[str | None]] = defaultdict(set)
     from_at = _utc_iso(window.start) if window.start else ""
     step_end: dict[tuple[str, bool], str] = {}
-    for row in rows:
+    for row in _prefer_sleep_sessions(rows):
         raw_metric, source, value = row["metric"], row["source"], row["value"]
         is_synced_sample = window.short and raw_metric in _SHORT_SAMPLE_METRICS
         metric = _SHORT_SAMPLE_METRICS.get(raw_metric, raw_metric)
@@ -398,6 +422,8 @@ def _buckets(
             source = health_sample_source(origin) or source
         if row["day"] is None:
             start, end = row["start_at"], row["end_at"]
+            if metric == "sleep" and (end or start) < from_at:
+                continue
             if start < from_at and metric != "sleep":
                 # A total for an interval cannot be divided accurately at the window boundary.
                 continue
@@ -501,6 +527,7 @@ def _series_points(
 
 
 def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[sqlite3.Row]:
+    # Rank synced sleep variants before applying the reporting window.
     end = _utc_iso(window.now)
     start = _utc_iso(window.start) if window.start else ""
     metrics = tuple(_UNITS)
@@ -511,7 +538,9 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
         return connection.execute(
             f"""
             SELECT * FROM activity_records
-            WHERE day IS NULL AND COALESCE(end_at, start_at) BETWEEN ? AND ?
+            WHERE day IS NULL AND (COALESCE(end_at, start_at) >= ?
+                OR (metric = 'sleep' AND source = 'health_connect'))
+                AND COALESCE(end_at, start_at) <= ?
                 AND (metric IN ({placeholders})
                      OR (source = 'health_connect' AND metric IN ({samples})))
             ORDER BY (metric IN ({samples})) DESC, start_at, external_id
@@ -525,7 +554,9 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
         UNION ALL
         SELECT * FROM activity_records
         WHERE metric IN ({placeholders}) AND day IS NULL AND source != 'archive'
-            AND COALESCE(end_at, start_at) >= ? AND COALESCE(end_at, start_at) <= ?
+            AND (COALESCE(end_at, start_at) >= ?
+                OR (metric = 'sleep' AND source = 'health_connect'))
+            AND COALESCE(end_at, start_at) <= ?
         ORDER BY start_at, external_id
         """,
         (*metrics, window.report_start(), window.today.isoformat(), *metrics, start, end),
@@ -581,7 +612,9 @@ def _reported_writer(source: str, origins: set[str | None]) -> dict[str, str]:
 
 def _sleep_session(item: sqlite3.Row) -> dict[str, Any]:
     details = json.loads(item["details"])
+    record_key = json.dumps((item["source"], item["external_id"]))
     return {
+        "id": sha256(record_key.encode("utf-8")).hexdigest(),
         "start": item["start_at"],
         "end": item["end_at"],
         "source": item["source"],

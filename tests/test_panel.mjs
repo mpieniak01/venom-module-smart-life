@@ -77,6 +77,86 @@ function mockFetch(t, handler) {
     : handler(...args));
 }
 
+test("uses tappable cards only in the mobile Pilot and restores desktop controls on resize", async (t) => {
+  const mediaDescriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  t.after(() => {
+    cleanup();
+    if (mediaDescriptor) Object.defineProperty(window, "matchMedia", mediaDescriptor);
+    else Reflect.deleteProperty(window, "matchMedia");
+  });
+
+  const viewport = new window.EventTarget();
+  viewport.matches = true;
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: query => {
+      assert.equal(query, "(max-width: 800px)");
+      return viewport;
+    },
+  });
+
+  let lamp = {
+    entity_id: "light.test", name: "Lampka", power_control: true, state: "off",
+    light: { brightness: null, brightness_pct: null, member_brightness: {}, brightness_supported: true,
+      rgb_supported: false, rgb: null, kelvin: null, min_kelvin: null, max_kelvin: null },
+  };
+  const writes = [];
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([lamp]);
+    if (path.endsWith("/details")) return Response.json({
+      state: lamp.state, readings: [], last_changed: "2026-12-03T08:30:00Z",
+    });
+    assert.ok(path.endsWith("/light.test/power"));
+    const command = JSON.parse(request.body);
+    writes.push(command);
+    lamp = { ...lamp, state: command.state };
+    return Response.json({ confirmed: true, device: lamp });
+  });
+
+  const powerLabel = { name: "Lampka · Zasilanie" };
+  render(createElement("div", { "data-module-presentation": "embedded" }, createElement(SmartHomePage)));
+  const card = await screen.findByRole("button", powerLabel);
+  assert.equal(screen.queryByRole("switch", powerLabel), null);
+  assert.equal(card.getAttribute("aria-pressed"), "false");
+  fireEvent.click(within(card).getByText("Lampka"));
+  await waitFor(() => assert.equal(card.getAttribute("aria-pressed"), "true"));
+  assert.equal(card.hasAttribute("data-active"), true);
+
+  const options = screen.getByRole("button", { name: "Lampka · Sterowanie" });
+  const panel = document.getElementById(options.getAttribute("aria-controls"));
+  assert.equal(panel.hidden, true);
+  fireEvent.click(options);
+  assert.equal(panel.hidden, false);
+
+  act(() => {
+    viewport.matches = false;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  assert.equal(screen.queryByRole("button", powerLabel), null);
+  assert.equal(screen.getByRole("switch", powerLabel).getAttribute("aria-checked"), "true");
+  assert.ok(screen.getByRole("button", { name: "Lampka", exact: true }));
+  assert.equal(panel.hidden, false);
+
+  act(() => {
+    viewport.matches = true;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  assert.ok(screen.getByRole("button", powerLabel));
+  fireEvent.click(screen.getByRole("button", { name: "Lampka · Szczegóły urządzenia" }));
+  const dialog = await screen.findByRole("dialog", { name: "Lampka" });
+  await within(dialog).findByText("Ostatnia zmiana stanu");
+  act(() => {
+    viewport.matches = false;
+    viewport.dispatchEvent(new Event("change"));
+  });
+  await within(await screen.findByRole("dialog", { name: "Lampka" })).findByText("Ostatnia zmiana stanu");
+  assert.deepEqual(writes, [{ state: "on" }]);
+
+  cleanup();
+  render(createElement(SmartHomePage));
+  assert.ok(await screen.findByRole("switch", powerLabel));
+});
+
 test("shows Home Assistant availability and refreshes controls after recovery", async (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(document, "visibilityState");
   t.after(() => {
@@ -851,7 +931,7 @@ test("applies the activity source to values, tables and workouts without another
     const [walk] = payload.workouts;
     payload.workouts.push({ ...walk, source: "archive", title: "Spacer z archiwum" });
     payload.sleep_sessions = [["health_connect", 17], ["archive", 22]].map(([source, score]) => ({
-      source, score, start: "2026-12-03T00:00:00Z", end: "2026-12-03T07:00:00Z", value: 420, stages: [],
+      id: source + "-sleep", source, score, start: "2026-12-03T00:00:00Z", end: "2026-12-03T07:00:00Z", value: 420, stages: [],
     }));
     return Response.json(payload);
   });
@@ -885,6 +965,33 @@ test("applies the activity source to values, tables and workouts without another
   assert.equal(sleep.queryByText(/^Health Connect ·/), null);
   assert.ok(screen.getByText("Spacer z archiwum"));
   assert.equal(reads, 1);
+});
+
+test("selects each Health Connect sleep session when the start time is shared", async (t) => {
+  t.after(cleanup);
+  mockWithoutWeather(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const data = await activityResponse("7d", 300).json();
+    const session = { source: "health_connect", start: "2026-12-03T00:01:00Z", stages: [] };
+    data.sleep_sessions = [
+      { ...session, id: "shorter", end: "2026-12-03T05:01:00Z", value: 300 },
+      { ...session, id: "longer", end: "2026-12-03T06:01:00Z", value: 360 },
+    ];
+    return Response.json(data);
+  });
+
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  const sleep = within(await screen.findByRole("region", { name: "Sen" }));
+  const picker = await sleep.findByRole("combobox", { name: "Sesja snu" });
+  assert.deepEqual(Array.from(picker.options, option => option.value), ["longer", "shorter"]);
+  assert.equal(picker.value, "longer");
+  assert.ok(sleep.getByText("01:01 – 07:01"));
+
+  fireEvent.change(picker, { target: { value: "shorter" } });
+  assert.equal(picker.value, "shorter");
+  assert.ok(sleep.getByText("01:01 – 06:01"));
 });
 
 test("keeps the chart on equal responses and transient errors and clears data after denied access", async (t) => {
@@ -1157,6 +1264,22 @@ test("keeps the saved weather on a transient error and clears it after denied ac
 });
 
 
+function astronomyFixture(day, { start = Date.parse(day + "T00:00:00Z"), count = 2, phases = [] } = {}) {
+  const end = start + 86_400_000;
+  const pair = { rise: start + 6 * 3_600_000, set: start + 15 * 3_600_000 };
+  const bands = [{ kind: "day", start, end }];
+  return {
+    day, start, end, timezone: "Europe/Warsaw", step_minutes: 5, daylight_minutes: 540,
+    night_minutes: 900, bands: { twilight: bands, magic: bands },
+    crossings: { horizon: pair, astronomical: pair, nautical: pair, civil: pair, blue: pair, golden: pair },
+    positions: {
+      sun: Array.from({ length: count }, () => [-25, 16, 0.99]),
+      moon: Array.from({ length: count }, () => [-10, 123, 397000, 12, 26, 320]),
+    },
+    moon: pair, transit: { time: start + 43_200_000, altitude: 20 }, phases, seasons: [],
+  };
+}
+
 test("browses the astronomical day locally and reloads only when the date changes", async (t) => {
   t.after(cleanup);
   const requested = [];
@@ -1170,20 +1293,7 @@ test("browses the astronomical day locally and reloads only when the date change
     assert.ok(url.pathname.endsWith("/weather/astronomy"));
     const day = url.searchParams.get("day");
     requested.push(day);
-    const start = Date.parse(day + "T00:00:00Z");
-    const end = start + 86_400_000;
-    const rise = start + 6 * 3_600_000;
-    const set = start + 15 * 3_600_000;
-    const pair = { rise, set };
-    const bands = [{ kind: "day", start, end }];
-    return Response.json({
-      day, start, end, timezone: "Europe/Warsaw", step_minutes: 5, daylight_minutes: 540,
-      night_minutes: 900, bands: { twilight: bands, magic: bands },
-      crossings: { horizon: pair, astronomical: pair, nautical: pair, civil: pair, blue: pair, golden: pair },
-      positions: { sun: [[-25, 16, 0.99], [-20, 17, 0.99]],
-        moon: [[-10, 123, 397000, 12, 26, 320], [-8, 125, 397100, 8, 26, 321]] },
-      moon: pair, transit: { time: start + 43_200_000, altitude: 20 }, phases: [], seasons: [],
-    });
+    return Response.json(astronomyFixture(day));
   });
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Warunki zewnętrzne" }));
@@ -1206,4 +1316,63 @@ test("browses the astronomical day locally and reloads only when the date change
   assert.equal(requested.length, 1);
   fireEvent.input(board.getByLabelText("Data astronomiczna"), { target: { value: "2024-10-14" } });
   await waitFor(() => assert.equal(requested.at(-1), "2024-10-14"));
+});
+
+test("retries astronomy, follows Warsaw midnight and hides passed events", async (t) => {
+  t.after(cleanup);
+  let now = Date.parse("2026-12-06T22:58:00Z");
+  t.mock.method(Date, "now", () => now);
+  const requested = [];
+  let failRefresh = false;
+  t.mock.method(globalThis, "fetch", async path => {
+    const url = new URL(path, "http://localhost");
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
+    if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
+    if (url.pathname.endsWith("/weather/series")) return Response.json(weatherFixture(null, "7d"));
+    assert.ok(url.pathname.endsWith("/weather/astronomy"));
+    const day = url.searchParams.get("day");
+    requested.push(day);
+    if (requested.length === 1 || failRefresh) return Response.json({}, { status: 503 });
+    const start = Date.parse(day + "T00:00:00+01:00");
+    return Response.json(astronomyFixture(day, {
+      start, count: 288, phases: [{ code: 0, time: start + 420_000 }, { code: 1, time: start + 3_600_000 }],
+    }));
+  });
+
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Warunki zewnętrzne" }));
+  await screen.findByText("Szczegóły astronomiczne są chwilowo niedostępne.");
+  const refresh = screen.getByRole("button", { name: "Odśwież" });
+  fireEvent.click(refresh);
+  const slider = await screen.findByRole("slider", { name: "Godzina na osi doby" });
+  assert.deepEqual(requested, ["2026-12-06", "2026-12-06"]);
+  assert.equal(slider.getAttribute("aria-valuetext"), "23:55");
+
+  now = Date.parse("2026-12-06T23:07:00Z");
+  fireEvent.click(screen.getByRole("button", { name: "Teraz" }));
+  const next = await screen.findByRole("slider", { name: "Godzina na osi doby" });
+  const board = within(screen.getByRole("region", { name: "Słońce i Księżyc" }));
+  assert.equal(board.getByLabelText("Data astronomiczna").value, "2026-12-07");
+  assert.equal(next.getAttribute("aria-valuetext"), "00:05");
+  assert.ok(board.getByText("Nów", { exact: true }));
+
+  fireEvent.change(next, { target: { value: "2" } });
+  assert.equal(board.queryByText("Nów", { exact: true }), null);
+  assert.ok(board.getByText("Pierwsza kwadra", { exact: true }));
+  fireEvent.click(refresh);
+  await waitFor(() => assert.deepEqual(requested, ["2026-12-06", "2026-12-06", "2026-12-07", "2026-12-07"]));
+  assert.equal(next.getAttribute("aria-valuetext"), "00:10");
+  failRefresh = true;
+  fireEvent.click(refresh);
+  await board.findByText(/Pokazujemy ostatni zapis/);
+  assert.equal(next.getAttribute("aria-valuetext"), "00:10");
+
+  failRefresh = false;
+  now = Date.parse("2026-12-07T23:07:00Z");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => assert.equal(requested.at(-1), "2026-12-08"));
+  const nextDaySlider = await screen.findByRole("slider", { name: "Godzina na osi doby" });
+  assert.equal(nextDaySlider.getAttribute("aria-valuetext"), "00:05");
 });

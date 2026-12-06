@@ -33,6 +33,7 @@ export type ActivityTotal = { value: number; unit: string; at: string | null };
 export type SleepStage = { start: string; end: string; stage: string };
 
 export type SleepSession = ActivityProvenance & {
+  id: string;
   start: string;
   end: string;
   value: number | null;

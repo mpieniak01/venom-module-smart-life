@@ -9,7 +9,7 @@ import { api } from "./devices";
 import { MoonDisc } from "./moon-disc";
 import moonSurface from "./moon-surface.json";
 import sunSurface from "./sun-surface.json";
-import { weatherCopy } from "./weather-data";
+import { localWeatherDay, weatherCopy } from "./weather-data";
 
 type Body = "sun" | "moon";
 type Mode = "twilight" | "magic";
@@ -84,18 +84,33 @@ function shiftDate(date: string, days: number) {
   return instant.toISOString().slice(0, 10);
 }
 
-export function AstronomyBoard({ language, today, fallback }: {
-  language: string; today: string; fallback: ReactNode;
+export function AstronomyBoard({ language, revision, fallback }: {
+  language: string; revision: number; fallback: ReactNode;
 }) {
   const copy = labels[language as keyof typeof labels] ?? labels.en;
   const weather = weatherCopy(language);
   const [picked, setPicked] = useState<string>();
   const [now, setNow] = useState(Date.now);
+  const today = localWeatherDay(now, "Europe/Warsaw");
   const day = picked ?? today;
+  useEffect(() => {
+    const updateDay = () => {
+      const current = Date.now();
+      setNow(previous => localWeatherDay(current, "Europe/Warsaw") ===
+        localWeatherDay(previous, "Europe/Warsaw") ? previous : current);
+    };
+    updateDay();
+    const timer = window.setInterval(updateDay, 30_000);
+    document.addEventListener("visibilitychange", updateDay);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateDay);
+    };
+  }, [revision]);
   const [body, setBody] = useState<Body>("moon");
   const [mode, setMode] = useState<Mode>("twilight");
   const [selection, select] = useState<{ day: string; index: number }>();
-  const [response, setResponse] = useState<{ day: string; data?: AstroDay }>();
+  const [response, setResponse] = useState<{ day: string; data?: AstroDay; stale?: boolean }>();
   const data = response?.day === day ? response.data : undefined;
   useEffect(() => {
     const controller = new AbortController();
@@ -109,10 +124,11 @@ export function AstronomyBoard({ language, today, fallback }: {
       }
       if (!controller.signal.aborted) setResponse({ day, data });
     }).catch(() => {
-      if (!controller.signal.aborted) setResponse({ day });
+      if (!controller.signal.aborted) setResponse(previous => previous?.day === day && previous.data
+        ? { ...previous, stale: true } : { day });
     });
     return () => controller.abort();
-  }, [day]);
+  }, [day, revision]);
   const chooseDay = (next: string) => {
     if (/^\d{4}-\d{2}-\d{2}$/.test(next) && next >= minDate && next <= maxDate) setPicked(next);
   };
@@ -155,6 +171,7 @@ export function AstronomyBoard({ language, today, fallback }: {
   const initial = day === today ? Math.floor((now - data.start) / step) : Math.floor(max / 2);
   const index = Math.max(0, Math.min(max, selection?.day === day ? selection.index : initial));
   const selectedAt = data.start + index * step;
+  const upcoming = (body === "moon" ? data.phases : data.seasons).filter(event => event.time >= selectedAt);
   const [sunAltitude, sunAzimuth, sunDistance] = data.positions.sun[index];
   const [moonAltitude, moonAzimuth, moonDistance, illumination, age, phase] = data.positions.moon[index];
   const { horizon, astronomical, nautical, civil, blue, golden } = data.crossings;
@@ -183,6 +200,7 @@ export function AstronomyBoard({ language, today, fallback }: {
       </div>
       {controls}
     </header>
+    {response?.stale && <p role="status" className="text-sm text-theme-secondary">{weather.stale}</p>}
     <div className="flex flex-wrap items-center gap-2">
       <Button type="button" size="sm" variant={button(body === "sun")} aria-pressed={body === "sun"}
         onClick={() => setBody("sun")}><Sun aria-hidden />{copy.sun}</Button>
@@ -255,10 +273,10 @@ export function AstronomyBoard({ language, today, fallback }: {
         </dl>
       </div>
     </div>
-    <div className="border-t border-theme pt-3">
+    {upcoming.length > 0 && <div className="border-t border-theme pt-3">
       <h4 className="mb-2 text-sm font-medium text-theme-primary">{copy.future}</h4>
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {(body === "moon" ? data.phases : data.seasons).map(event =>
+        {upcoming.map(event =>
           <li key={event.time} className="text-xs text-theme-secondary">
             {body === "moon" ? weather.phases[event.code * 2] : copy.seasons[event.code]}
             <time className="block font-medium tabular-nums text-theme-primary" dateTime={new Date(event.time).toISOString()}>
@@ -266,6 +284,6 @@ export function AstronomyBoard({ language, today, fallback }: {
             </time>
           </li>)}
       </ul>
-    </div>
+    </div>}
   </section>;
 }
