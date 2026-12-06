@@ -4,9 +4,9 @@ Moduł udostępnia panel `/smart-life` oraz widok **Pilot** w Czacie 2.0 pod adr
 
 ## Codzienna obsługa
 
-W obecnej instalacji Home Assistant działa jako kontener `home-assistant` w Docker Desktop na Windowsie. Venom łączy się z jego lokalnym API. Home Assistant prowadzi integrację Xiaomi i zapisuje historię urządzeń. Przy starcie backendu z załadowanym i skonfigurowanym modułem oraz włączoną flagą `NEXT_PUBLIC_FEATURE_SMART_HOME` Venom sprawdza połączenie z Home Assistantem. Gdy API jest niedostępne, moduł uruchamia w tle istniejący kontener `home-assistant`. W Windows i WSL może też uruchomić Docker Desktop. Jeśli moduł jest wyłączony, ten etap jest pomijany. Błąd startu Dockera pozostawia Venom dostępny, a panel pokazuje stan połączenia.
+Home Assistant udostępnia integracje urządzeń, zdarzenia i historię. W lokalnej instalacji Ubuntu-Venom działa w osobnym środowisku Pythona. Z włączonym Smart Life backend Venoma uruchamia Home Assistanta razem ze sobą i zatrzymuje uruchomiony przez siebie proces przy zamknięciu. Historia zbiera się w czasie działania Home Assistanta. Jeżeli backend zastanie działające API Home Assistanta, korzysta z istniejącej instancji.
 
-Home Assistant może działać i zapisywać historię po zamknięciu Venoma. Po ręcznym zatrzymaniu Dockera w trakcie pracy Venoma można przywrócić połączenie, uruchamiając kontener i wybierając **Odśwież**.
+Instalacje używające kontenera nadal mogą uruchamiać istniejący kontener `home-assistant` przez Docker. Tryb natywny wybiera wpis `native_home_assistant` w konfiguracji Smart Life.
 
 | Komunikat w Smart Home | Co sprawdzić |
 | --- | --- |
@@ -38,9 +38,28 @@ Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartoś�
 - W desktopowym Pilocie i w samodzielnym Smart Life okno szczegółów otwiera kliknięcie nazwy. Okno pokazuje odczyty i czas ostatniej zmiany stanu. Z tego okna można przejść do historii wybranego urządzenia.
 - W zakładce **Historia** wybierz urządzenie i zakres **24 godziny** lub **7 dni**. Dla oczyszczacza lista obejmuje stan, tryb i zapisane pomiary. Karta wykresu pokazuje trend PM2.5. Dla świateł karta aktywności przedstawia zapisane włączenia i wyłączenia, z przerwami w okresach bez odczytu. Wykres pojawia się, gdy w zakresie jest co najmniej jeden zapis stanu włączenia lub wyłączenia. Dostępność zapisów zależy od konfiguracji i retencji historii Home Assistanta. Monitoring pokazuje zdarzenia ruchu i głośnego dźwięku, H40 odczyty akumulatora, a gniazdko moc, licznik i dostępne dobowe zużycie energii.
 
+## Obraz z kamery
+
+Smart Life może przechwycić pojedynczą klatkę z C500 Pro przez [adapter bezpośredni](tools/c500-snapshot/README.md). Home Assistant dostarcza zdarzenia, w tym wykrycie osoby w strefie, a Smart Life przechowuje tylko ostatni wynik w pamięci.
+
 ## Decyzja architektoniczna
 
-Home Assistant pozostaje centralą urządzeń, a Venom jest panelem codziennego sterowania. Zakończyliśmy projekt Google Home Bridge, gdy oficjalna integracja Xiaomi Home w Home Assistancie pozwoliła potwierdzić sterowanie fizyczną Lampką z Venoma. Obecna instalacja pozostaje w Docker Desktop. Natywny Docker w WSL i własny klient API Xiaomi pozostają wariantami do ewentualnego ponownego rozważenia.
+Home Assistant pozostaje centralą urządzeń, a Venom jest panelem codziennego sterowania. Zakończyliśmy projekt Google Home Bridge, gdy oficjalna integracja Xiaomi Home w Home Assistancie pozwoliła potwierdzić sterowanie fizyczną Lampką z Venoma.
+
+## Natywny Home Assistant w Ubuntu-Venom
+
+Pole `native_home_assistant` w lokalnym pliku `~/.config/venom/smart-home.json` wskazuje plik wykonywalny Home Assistanta i jego katalog danych. Obie ścieżki są bezwzględne. W Ubuntu-Venom używamy osobnego środowiska `~/.local/share/venom/home-assistant/venv` i katalogu danych `~/.local/share/venom/home-assistant/config`.
+
+```json
+{
+  "native_home_assistant": {
+    "executable": "/home/ubuntu/.local/share/venom/home-assistant/venv/bin/hass",
+    "config_dir": "/home/ubuntu/.local/share/venom/home-assistant/config"
+  }
+}
+```
+
+Dodaj ten wpis obok istniejącego pola `devices`. W `configuration.yaml` Home Assistanta ustaw `http.server_host` na `127.0.0.1` i pozostaw port 8123. Przy przenoszeniu instalacji zatrzymaj poprzednią instancję przed ostatnią kopią katalogu danych. Katalog zawiera bazę historii oraz dane logowania w ukrytym podkatalogu `.storage`. Po skopiowaniu konfiguracji z kontenera sprawdź pole `storage_path` wpisu `xiaomi_home` w pliku `.storage/core.config_entries`. Jeżeli wskazuje stary katalog `/config/.storage/xiaomi_home`, zmień je na bezwzględną ścieżkę do skopiowanego katalogu `.storage/xiaomi_home` przed uruchomieniem Home Assistanta. Aktualizację wersji Home Assistant Core obsługujemy we własnym środowisku Pythona.
 
 ## Włączenie modułu
 

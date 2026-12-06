@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
+import { CameraDetails } from "./camera-details";
 import { api, brightnessPercent, displayMode, type DetailsCopy, type Device, type Metric } from "./devices";
 
 type Reading = { entity_id: string; name: string; state: string; unit: string | null };
@@ -153,9 +154,13 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
 
 export function DeviceInfo({ device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange }: DeviceInfoProps) {
   const historyRequested = useRef(false);
+  const [cameraExpanded, setCameraExpanded] = useState(false);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={value => {
+      if (!value) setCameraExpanded(false);
+      onOpenChange(value);
+    }}>
       {mobile ? (
         <DialogTrigger asChild>
           <Button type="button" variant="ghost" icon className="size-11 rounded-lg p-0"
@@ -176,10 +181,15 @@ export function DeviceInfo({ device, devices, copy, language, states, onHistory,
         </h2>
       )}
       <DialogContent style={{
-        width: "calc(100% - 2rem)", maxHeight: "min(85dvh, 46rem)", overflowY: "auto",
+        width: "calc(100% - 2rem)", maxWidth: cameraExpanded ? "58rem" : undefined, maxHeight: "min(85dvh, 46rem)", overflowY: "auto",
         backgroundColor: "var(--bg-base, #031627)", borderColor: "var(--ui-border)",
         boxShadow: "0 24px 56px rgb(0 0 0 / 35%)",
       }}
+        onEscapeKeyDown={event => {
+          if (!cameraExpanded) return;
+          event.preventDefault();
+          setCameraExpanded(false);
+        }}
         onCloseAutoFocus={event => {
           if (!historyRequested.current) return;
           historyRequested.current = false;
@@ -190,15 +200,17 @@ export function DeviceInfo({ device, devices, copy, language, states, onHistory,
           <DialogTitle>{device.name}</DialogTitle>
           <DialogDescription className="sr-only">{copy.moreInfo.title}</DialogDescription>
         </DialogHeader>
-        {open && <InfoReadings device={device} devices={devices} copy={copy} language={language} states={states} />}
-        <div>
+        {open && device.device_type === "camera" && <CameraDetails key={device.entity_id} entityId={device.entity_id}
+          language={language} expanded={cameraExpanded} setExpanded={setCameraExpanded} />}
+        {open && !cameraExpanded && <InfoReadings device={device} devices={devices} copy={copy} language={language} states={states} />}
+        {!cameraExpanded && <div>
           <Button type="button" variant="outline" size="sm" onClick={() => {
             historyRequested.current = true;
             onOpenChange(false);
           }}>
             <HistoryIcon aria-hidden className="h-4 w-4" />{copy.history}
           </Button>
-        </div>
+        </div>}
       </DialogContent>
     </Dialog>
   );

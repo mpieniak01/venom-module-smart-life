@@ -11,6 +11,7 @@ import { activityCopy, type ActivityPeriod, type ActivitySourceFilter } from "./
 import { ActivityView } from "./activity-view";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
+import { CameraThumbnail } from "./camera-details";
 import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./device-details";
 import { DeviceInfo } from "./device-info";
 import { api, detailsCopy, type Device, type DeviceCommand, type PowerResult } from "./devices";
@@ -601,7 +602,7 @@ export default function SmartHomePage() {
           const vacuumControls = mobilePilot ? device.vacuum_actions?.length || device.vacuum_mode?.options.length : vacuum;
           const hasExtraControls = Boolean(
             (device.light && device.power_control) || device.television || device.purifier ||
-            vacuumControls || device.device_type === "camera"
+            vacuumControls
           );
           const expanded = expandedDevice === device.entity_id;
           const controlsId = "smart-home-controls-" + device.entity_id;
@@ -693,15 +694,14 @@ export default function SmartHomePage() {
                     )}
                   </header>
                 )}
+                {device.device_type === "camera" && <CameraThumbnail entityId={device.entity_id}
+                  active={area === "home" && tab === "devices" && openDetails !== device.entity_id}
+                  cameraOn={active} language={language} hint={details.cameraDetailsHint}
+                  onOpen={() => setOpenDetails(device.entity_id)} />}
                 {hasExtraControls && (
                   <div id={controlsId} hidden={mobilePilot && !expanded}
                     className={mobilePilot ? "glass-panel mt-2 space-y-3 rounded-xl p-3 sm:p-4" :
                       `mt-2 space-y-3 sm:mt-3 ${expanded ? "" : "hidden lg:block"}`}>
-                    {camera && device.device_type === "camera" && (
-                      <p className="rounded-lg border border-theme bg-theme-overlay p-3 text-sm text-theme-muted">
-                        {details.cameraUnavailable}
-                      </p>
-                    )}
                     {device.light && device.power_control && (
                       <LightDetails key={issue ?? device.state} light={device.light} name={device.name} devices={allDevices} copy={details}
                         disabled={Boolean(issue) || device.state !== "on"} busy={Boolean(pending)}
