@@ -345,8 +345,10 @@ zapisanych w Health Connect przez aplikacje na telefonie.
 [Format i zasady wysyłki Life Dashboard](https://github.com/owen282000/life-dashboard-companion-app/blob/1.36.0/docs/webhook.md)
 
 Odbiornik działa jako osobny proces z jednym adresem do zapisu. Użyj tego samego
-katalogu roboczego i profilu przechowywania co backend Venoma. Przykład lokalny
-używa certyfikatu TLS z adresem loopback w SAN.
+katalogu roboczego i profilu przechowywania co backend Venoma. Polecenie
+poniżej uruchamia nasłuch na loopback. Wygeneruj sekret tylko przy pierwszej
+konfiguracji lub świadomej wymianie klucza. Przy przenoszeniu odbiornika
+możesz zachować dotychczasowy plik sekretu.
 
 ```bash
 mkdir -p ~/.config/venom
@@ -358,14 +360,28 @@ PYTHONPATH=modules/venom-module-smart-life .venv/bin/python -m uvicorn \
   --ssl-certfile /ścieżka/do/cert.pem --ssl-keyfile /ścieżka/do/key.pem
 ```
 
-Dla telefonu udostępnij port odbiornika w prywatnej sieci. W **Health** ustaw
-pełny adres webhooka, np.
-`https://venom-host:8899/api/v1/smart-home/activity/sync`. Nazwa lub IP używane
-przez telefon muszą należeć do SAN certyfikatu. To osobne wejście HTTPS
-odbiornika. Czat, Pilot i odczyt aktywności korzystają z portu panelu.
+Wybierz sposób udostępnienia portu TCP 8899 w prywatnej sieci.
 
-1. Przy naprawie istniejącego wpisu zapisz nowy URL i zachowaj **Signing secret**.
-   Przy pierwszej konfiguracji ustaw sekret odbiornika w tym jednym wpisie.
+- Przy bezpośrednim dostępie ustaw w `--host` adres IP prywatnego interfejsu
+  komputera z odbiornikiem. Zezwól w zaporze na połączenia do tego portu
+  z podsieci telefonu.
+- Przy przekierowaniu Windows–WSL zostaw w Uvicornie `--host 127.0.0.1`.
+  Jeśli odbiornik WSL jest osiągalny z Windows pod `127.0.0.1:8899`, ustaw
+  przekierowanie TCP (`portproxy`) z prywatnego adresu Windows na ten
+  adres loopback i port. Ogranicz regułę zapory do profilu prywatnego i
+  podsieci telefonu. TLS kończy się w odbiorniku WSL.
+
+W **Health** ustaw pełny adres webhooka, np.
+`https://venom-host:8899/api/v1/smart-home/activity/sync`. Nazwa lub IP używane
+przez telefon muszą należeć do SAN certyfikatu odbiornika. Do prób po loopback
+użyj certyfikatu zawierającego również tę nazwę lub adres. Czat, Pilot i
+odczyt aktywności korzystają z portu panelu.
+
+1. Przy zmianie samego URL zapisz nowy adres i pozostaw **Signing secret**,
+   jeśli odbiornik nadal używa tego samego sekretu. Przy przenosinach skopiuj
+   dotychczasowy plik sekretu do nowego odbiornika albo wpisz w telefonie
+   sekret nowego odbiornika. Przy pierwszej konfiguracji ustaw sekret
+   odbiornika w tym wpisie. Niezgodny podpis daje odpowiedź `401`.
 2. Dla certyfikatu samopodpisanego otwórz **More → Advanced → Server
    certificates**, wybierz host odbiornika, następnie **Trust this server’s
    certificate → Read**. Porównaj cały odcisk SHA‑256 z certyfikatem na
