@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, CheckCircle2, ChevronDown, Fan, Lightbulb, Plug, RefreshCw, Tv, WifiOff } from "lucide-react";
+import { CheckCircle2, ChevronDown, Fan, Lightbulb, Plug, RefreshCw, Tv, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,9 @@ import { activityCopy, type ActivityPeriod, type ActivitySourceFilter } from "./
 import { ActivityView } from "./activity-view";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
-import { CameraDetails, CameraThumbnail } from "./camera-details";
+import { SmartHomeCameraTile } from "./camera-details";
+import { CameraInventory, cameraInventoryTitle, isCameraDevice } from "./camera-inventory";
+import { UsbCameras, usePcCameras } from "./usb-camera";
 import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./device-details";
 import { DeviceInfo } from "./device-info";
 import { api, detailsCopy, type Device, type DeviceCommand, type PowerResult } from "./devices";
@@ -109,9 +111,6 @@ export default function SmartHomePage() {
   const detectPresentation = useCallback((section: HTMLElement | null) => {
     if (section) setEmbedded(Boolean(section.closest('[data-module-presentation="embedded"]')));
   }, []);
-  const revealCameraCard = useCallback((card: HTMLElement | null) => {
-    if (mobileViewport) card?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [mobileViewport]);
   const copy = messages[language as keyof typeof messages] ?? messages.en;
   const details = detailsCopy[language as keyof typeof detailsCopy] ?? detailsCopy.en;
   const activity = activityCopy(language);
@@ -376,6 +375,11 @@ export default function SmartHomePage() {
   const devicesById = new Map(allDevices.map(device => [device.entity_id, device]));
   const groupedAmbilight = new Set(allDevices.map(device => device.television?.ambilight));
   const visibleDevices = allDevices.filter(device => !groupedAmbilight.has(device.entity_id));
+  const showCameraTiles = area === "home" && tab === "devices";
+  const showUsb = !embedded && showCameraTiles;
+  const pcCameras = usePcCameras(showUsb);
+  const monitoring = visibleDevices.find(device => isCameraDevice(device) && device.camera_live)
+    ?? visibleDevices.find(isCameraDevice);
   const primaryTv = visibleDevices.length > 2 ? visibleDevices.find(device => device.television) : undefined;
   const deviceRows = Math.ceil((visibleDevices.length - 1) / 2);
 
@@ -583,16 +587,18 @@ export default function SmartHomePage() {
         {tab === "scenes" && <Scenes copy={details} offline={Boolean(issue)} refresh={() => void refresh()} />}
       </section>
       <section role="tabpanel" id="smart-home-panel-devices" aria-labelledby="smart-home-tab-devices"
-        hidden={tab !== "devices"}>
+        className="space-y-3 sm:space-y-4" hidden={tab !== "devices"}>
+      {showUsb && <a href="#smart-life-camera-inventory" className="inline-block text-sm text-theme-secondary underline underline-offset-4">
+        {cameraInventoryTitle(language)}
+      </a>}
       <div data-smart-home-device-grid className="grid gap-2 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3"
         style={primaryTv ? { "--smart-home-device-rows": deviceRows } as CSSProperties : undefined}>
         {visibleDevices.map((device) => {
           const ambilight = devicesById.get(device.television?.ambilight ?? "");
           const ambilightPowerAvailable = ambilight?.state === "on" || ambilight?.state === "off";
-          const camera = device.device_type === "camera" || device.entity_id.startsWith("camera.");
-          const inlineCamera = device.device_type === "camera" && device.camera_live;
+          const camera = isCameraDevice(device);
           const vacuum = device.entity_id.startsWith("vacuum.");
-          const Icon = device.television ? Tv : camera ? Camera : device.entity_id.startsWith("light.") ? Lightbulb :
+          const Icon = device.television ? Tv : device.entity_id.startsWith("light.") ? Lightbulb :
             device.entity_id.startsWith("switch.") ? Plug : Fan;
           const state = copy.states[device.state as keyof typeof copy.states] ?? device.state;
           const tvPower = device.television?.power;
@@ -608,7 +614,7 @@ export default function SmartHomePage() {
           const vacuumControls = mobilePilot ? device.vacuum_actions?.length || device.vacuum_mode?.options.length : vacuum;
           const hasExtraControls = Boolean(
             (device.light && device.power_control) || device.television || device.purifier ||
-            vacuumControls || inlineCamera
+            vacuumControls
           );
           const expanded = expandedDevice === device.entity_id;
           const controlsId = "smart-home-controls-" + device.entity_id;
@@ -617,20 +623,11 @@ export default function SmartHomePage() {
           const mobileStateLabel = powerAvailable ? copy.states[powerOn ? "on" : "off"] : state;
           const active = !issue && (powerState ?? device.state) === "on";
           const setPower = (on: boolean) => void submit(device, { endpoint: "power", data: { state: on ? "on" : "off" } });
-          const thumbnailInTile = mobilePilot && device.device_type === "camera";
-          const cardState = { "data-smart-home-device-card": "", "data-active": active || undefined };
-          const cardSurface = "rounded-xl border border-theme bg-theme-surface";
           const cardControl = {
-            ...(thumbnailInTile ? {} : cardState),
-            className: "flex min-h-20 w-full items-center gap-2.5 px-2.5 py-2 text-start text-theme-primary sm:px-3 " +
-              (thumbnailInTile ? "rounded-xl" : cardSurface),
+            "data-smart-home-device-card": "",
+            "data-active": active || undefined,
+            className: "flex min-h-20 w-full items-center gap-2.5 rounded-xl border border-theme bg-theme-surface px-2.5 py-2 text-start text-theme-primary sm:px-3",
           };
-          const cameraThumbnail = device.device_type === "camera" && !(inlineCamera && expanded) && (
-            <CameraThumbnail entityId={device.entity_id} language={language}
-              className={thumbnailInTile ? "mx-2.5 mb-2.5 sm:mx-3" : "mt-2"}
-              active={active && area === "home" && tab === "devices" && openDetails !== device.entity_id}
-              onOpen={() => setDetailView({ id: device.entity_id })} />
-          );
           const cardContent = (
             <>
               <span data-smart-home-device-icon
@@ -645,24 +642,48 @@ export default function SmartHomePage() {
               </span>
             </>
           );
+          const deviceInfoProps = {
+            device, devices: allDevices, copy: details, language, states: copy.states,
+            open: openDetails === device.entity_id,
+            initialLive: detailView?.id === device.entity_id && detailView.live,
+            initialExpanded: detailView?.id === device.entity_id && detailView.enlarged,
+            onOpenChange: (open: boolean) => setDetailView(open ? { id: device.entity_id } : undefined),
+            onHistory: () => {
+              setHistoryDevice(device.entity_id);
+              selectTab("history", true);
+            },
+          };
+          if (camera) {
+            if (!showCameraTiles) return null;
+            const card = <SmartHomeCameraTile key={device.entity_id}
+              name={device.name} status={issue ? details.unavailable : state} entityId={device.entity_id}
+              language={language} available={active && Boolean(device.camera_live)} detailsOpen={deviceInfoProps.open}
+              openExpanded={() => setDetailView({ id: device.entity_id, live: true, enlarged: true })}
+              details={<DeviceInfo {...deviceInfoProps} mobile icon={null}>
+                {showPower && <label className="flex items-center justify-between gap-2 text-sm text-theme-secondary">
+                  {details.cameraStatus}
+                  <Switch checked={!issue && powerOn} aria-label={powerLabel} disabled={powerDisabled}
+                    onCheckedChange={setPower} />
+                </label>}
+              </DeviceInfo>} />;
+            return showUsb && device === monitoring ? (
+              <div key={device.entity_id} className="grid min-w-0 content-start gap-2 sm:gap-4">
+                {card}
+                <UsbCameras language={language} pc={pcCameras} />
+              </div>
+            ) : card;
+          }
+
           const deviceInfo = (
-            <DeviceInfo device={device} devices={allDevices} copy={details} language={language} states={copy.states}
-              mobile={mobilePilot} open={openDetails === device.entity_id}
-              initialLive={detailView?.id === device.entity_id && detailView.live}
-              initialExpanded={detailView?.id === device.entity_id && detailView.enlarged}
-              onOpenChange={open => setDetailView(open ? { id: device.entity_id, live: inlineCamera && expanded } : undefined)}
-              icon={<Icon className={!issue && powerOn ? "h-5 w-5 shrink-0 text-amber-400" : "h-5 w-5 shrink-0 text-theme-muted"} aria-hidden />}
-              onHistory={() => {
-                setHistoryDevice(device.entity_id);
-                selectTab("history", true);
-              }} />
+            <DeviceInfo {...deviceInfoProps} mobile={mobilePilot}
+              icon={<Icon className={!issue && powerOn ? "h-5 w-5 shrink-0 text-amber-400" : "h-5 w-5 shrink-0 text-theme-muted"} aria-hidden />} />
           );
           const vacuumActions = (
             <VacuumActions device={device} disabled={controlDisabled} copy={details}
               submit={command => submit(device, command)} />
           );
           const disclosure = hasExtraControls && (
-            <Button type="button" variant="ghost" icon className={mobilePilot ? "size-11 rounded-lg p-0" : inlineCamera ? "h-11 w-11 px-2" : "h-11 w-11 px-2 lg:hidden"}
+            <Button type="button" variant="ghost" icon className={mobilePilot ? "size-11 rounded-lg p-0" : "h-11 w-11 px-2 lg:hidden"}
               aria-label={device.name + " · " + copy.controls} aria-expanded={expanded}
               aria-controls={controlsId}
               onClick={() => setExpandedDevice(expanded ? undefined : device.entity_id)}>
@@ -670,15 +691,14 @@ export default function SmartHomePage() {
             </Button>
           );
           return (
-            <article key={device.entity_id} ref={inlineCamera && expanded ? revealCameraCard : undefined}
+            <article key={device.entity_id}
               data-smart-home-primary-tv={device === primaryTv ? true : undefined}
               className={mobilePilot ? "min-w-0" : "glass-panel flex items-start rounded-2xl p-3 sm:min-h-36 sm:p-5"}>
               <div className="min-w-0 flex-1">
                 {mobilePilot ? (
                   <header className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-1">
                     {disclosure}
-                    <div {...(thumbnailInTile ? cardState : {})}
-                      className={"col-start-2 min-w-0" + (thumbnailInTile ? " " + cardSurface : "")}>
+                    <div className="col-start-2 min-w-0">
                       <h2 aria-labelledby={nameId}>
                         {showPower ? (
                           <button {...cardControl} type="button"
@@ -691,7 +711,6 @@ export default function SmartHomePage() {
                           <span {...cardControl}>{cardContent}</span>
                         )}
                       </h2>
-                      {thumbnailInTile && cameraThumbnail}
                     </div>
                     {deviceInfo}
                   </header>
@@ -711,19 +730,15 @@ export default function SmartHomePage() {
                     </div>
                     {!vacuum && (!showPower || !powerAvailable) && (
                       <p className="text-sm text-theme-secondary">
-                        {camera && device.device_type === "camera" && details.cameraStatus + " · "}{issue ? "—" : state}
+                        {issue ? "—" : state}
                       </p>
                     )}
                   </header>
                 )}
-                {!thumbnailInTile && cameraThumbnail}
                 {hasExtraControls && (
-                  <div id={controlsId} hidden={(mobilePilot || inlineCamera) && !expanded}
+                  <div id={controlsId} hidden={mobilePilot && !expanded}
                     className={mobilePilot ? "glass-panel mt-2 space-y-3 rounded-xl p-3 sm:p-4" :
-                      `mt-2 space-y-3 sm:mt-3 ${expanded || inlineCamera ? "" : "hidden lg:block"}`}>
-                    {inlineCamera && expanded && area === "home" && tab === "devices" && openDetails !== device.entity_id &&
-                      <CameraDetails entityId={device.entity_id} language={language} canLive cameraOn={active} inline
-                        expanded={false} setExpanded={() => setDetailView({ id: device.entity_id, live: true, enlarged: true })} />}
+                      `mt-2 space-y-3 sm:mt-3 ${expanded ? "" : "hidden lg:block"}`}>
                     {device.light && device.power_control && (
                       <LightDetails key={issue ?? device.state} light={device.light} name={device.name} devices={allDevices} copy={details}
                         disabled={Boolean(issue) || device.state !== "on"} busy={Boolean(pending)}
@@ -777,7 +792,9 @@ export default function SmartHomePage() {
             </article>
           );
         })}
+        {showUsb && !monitoring && <UsbCameras language={language} pc={pcCameras} />}
       </div>
+      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} />}
       </section>
       </section>
     </section>

@@ -32,6 +32,7 @@ type DeviceInfoProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   icon: ReactNode;
+  children?: ReactNode;
 };
 
 function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceInfoProps, "onHistory" | "mobile" | "icon" | "open" | "onOpenChange">) {
@@ -156,7 +157,7 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
 }
 
 export function DeviceInfo({
-  device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, initialLive, initialExpanded,
+  device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, initialLive, initialExpanded, children,
 }: DeviceInfoProps) {
   const historyRequested = useRef(false);
   const [manualExpansion, setCameraExpanded] = useState<boolean>();
@@ -206,6 +207,7 @@ export function DeviceInfo({
           <DialogTitle>{device.name}</DialogTitle>
           <DialogDescription className="sr-only">{copy.moreInfo.title}</DialogDescription>
         </DialogHeader>
+        {open && !cameraExpanded && children}
         {open && device.device_type === "camera" && <CameraDetails key={device.entity_id} entityId={device.entity_id}
           language={language} canLive={device.camera_live} cameraOn={device.state === "on"} initialLive={initialLive}
           expanded={cameraExpanded} setExpanded={setCameraExpanded} />}

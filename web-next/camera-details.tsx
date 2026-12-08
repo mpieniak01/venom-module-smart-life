@@ -2,9 +2,11 @@
 
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Maximize2, Minimize2 } from "lucide-react";
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 
+import { CameraTile, CameraZoom } from "./camera-tile";
 import { api } from "./devices";
 
 type CameraAnalysis = {
@@ -30,7 +32,7 @@ const copy = {
     ha_unavailable: "Zdarzenia kamery są niedostępne", capturing: "Pobieranie klatki…", analyzing: "Gemma analizuje obraz…",
     stream_error: "Nie udało się pobrać obrazu", model_error: "Gemma nie zwróciła wyniku",
     loading: "Sprawdzanie podglądu…", expand: "Powiększ obraz", collapse: "Wróć do szczegółów",
-    openDetails: "Otwórz szczegóły kamery",
+    retry: "Sprawdź ponownie",
     image: "Klatka przekazana do analizy", result: "Wynik analizy", readable: "Obraz czytelny",
     dark: "Obraz zbyt ciemny", uncertain: "Czytelność niepewna", model: "Model", event: "Zdarzenie",
     keyArea: "Osoba w strefie", eventTime: "Czas zdarzenia", frameTime: "Czas klatki",
@@ -45,7 +47,7 @@ const copy = {
     ha_unavailable: "Camera events are unavailable", capturing: "Capturing a frame…", analyzing: "Gemma is analyzing the image…",
     stream_error: "Could not capture an image", model_error: "Gemma did not return a result",
     loading: "Checking camera preview…", expand: "Enlarge image", collapse: "Back to details",
-    openDetails: "Open camera details",
+    retry: "Check again",
     image: "Frame sent for analysis", result: "Analysis result", readable: "Readable image",
     dark: "Image too dark", uncertain: "Uncertain readability", model: "Model", event: "Event",
     keyArea: "Person in monitored area", eventTime: "Event time", frameTime: "Frame time",
@@ -60,7 +62,7 @@ const copy = {
     ha_unavailable: "Kameraereignisse sind nicht verfügbar", capturing: "Einzelbild wird erfasst…", analyzing: "Gemma analysiert das Bild…",
     stream_error: "Bild konnte nicht erfasst werden", model_error: "Gemma hat kein Ergebnis geliefert",
     loading: "Kameravorschau wird geprüft…", expand: "Bild vergrößern", collapse: "Zurück zu den Details",
-    openDetails: "Kameradetails öffnen",
+    retry: "Erneut prüfen",
     image: "Zur Analyse gesendetes Bild", result: "Analyseergebnis", readable: "Bild gut erkennbar",
     dark: "Bild zu dunkel", uncertain: "Erkennbarkeit unklar", model: "Modell", event: "Ereignis",
     keyArea: "Person im überwachten Bereich", eventTime: "Ereigniszeit", frameTime: "Aufnahmezeit",
@@ -114,37 +116,51 @@ function frameUrl(endpoint: string, capturedAt: string) {
   return endpoint + "/frame?" + new URLSearchParams({ captured_at: capturedAt });
 }
 
-export function CameraThumbnail({ entityId, active, language, onOpen, className }: {
-  entityId: string; active: boolean; language: string; onOpen: () => void; className: string;
+export function SmartHomeCameraTile({
+  name, status, entityId, language, available, detailsOpen, details, openExpanded,
+}: {
+  name: string; status: string; entityId: string; language: string; available: boolean;
+  detailsOpen: boolean; details: ReactNode; openExpanded: () => void;
 }) {
-  const { analysis, endpoint } = useCameraAnalysis(entityId, active);
-  const [failedFrame, setFailedFrame] = useState<string>();
   const label = copy[language as keyof typeof copy] ?? copy.pl;
-  const capturedAt = active && typeof analysis === "object" ? analysis.captured_at : null;
-  if (!capturedAt || capturedAt === failedFrame) return null;
-  return <button type="button" aria-label={label.openDetails} onClick={onOpen}
-    className={"relative block aspect-video w-28 max-w-[42%] overflow-hidden rounded-md border border-theme bg-black sm:w-32 " + className}>
-    <Image src={frameUrl(endpoint, capturedAt)} alt={label.image} fill unoptimized
-      className="object-contain" onError={() => setFailedFrame(capturedAt)} />
-  </button>;
+  const [preview, setPreview] = useState<"off" | "on" | "failed">("off");
+  const failPreview = useCallback(() => setPreview("failed"), []);
+
+  return <CameraTile name={name} subtitle={status} actions={<>
+    {available && preview !== "failed" && (
+      <Switch checked={preview === "on"} aria-label={name + " · " + label.live}
+        onCheckedChange={on => setPreview(on ? "on" : "off")} />
+    )}
+    {details}
+  </>}>
+    {available && preview === "on" && !detailsOpen && (
+      <CameraDetails entityId={entityId} language={language} canLive cameraOn inline onInlineError={failPreview}
+        expanded={false} setExpanded={openExpanded} />
+    )}
+    {available && preview === "failed" && <div className="flex flex-wrap items-center gap-2">
+      <p className="text-sm text-theme-secondary" role="status">{label.liveError}</p>
+      <Button type="button" size="sm" variant="outline" onClick={() => setPreview("on")}>{label.retry}</Button>
+    </div>}
+  </CameraTile>;
 }
 
 export function CameraDetails({
-  entityId, language, expanded, setExpanded, canLive, cameraOn, initialLive, inline = false,
+  entityId, language, expanded, setExpanded, canLive, cameraOn, initialLive, inline = false, onInlineError, testOnly = false,
 }: {
   entityId: string; language: string; expanded: boolean; setExpanded: (expanded: boolean) => void;
-  canLive?: boolean; cameraOn: boolean; initialLive?: boolean; inline?: boolean;
+  canLive?: boolean; cameraOn: boolean; initialLive?: boolean; inline?: boolean; onInlineError?: () => void; testOnly?: boolean;
 }) {
   const [failedFrame, setFailedFrame] = useState<string>();
   const [zoom, setZoom] = useState(1);
   const [live, setLive] = useState(inline || Boolean(initialLive));
   const [previewError, setPreviewError] = useState(false);
+  const [inlineReady, setInlineReady] = useState(false);
   const [visible, setVisible] = useState(true);
   const [movement, setMovement] = useState<"sending" | "error">();
   const moving = useRef<AbortController | null>(null);
   const imageButton = useRef<HTMLButtonElement>(null);
   const previousExpanded = useRef(expanded);
-  const { analysis, endpoint } = useCameraAnalysis(entityId, true);
+  const { analysis, endpoint } = useCameraAnalysis(entityId, !inline);
   const liveUrl = endpoint + "/live";
   const attachLiveImage = useCallback((element: HTMLImageElement | null) => {
     if (!element) return;
@@ -163,7 +179,9 @@ export function CameraDetails({
 
   useEffect(() => {
     function updateVisibility() {
-      setVisible(document.visibilityState !== "hidden");
+      const shown = document.visibilityState !== "hidden";
+      if (!shown) setInlineReady(false);
+      setVisible(shown);
     }
     updateVisibility();
     document.addEventListener("visibilitychange", updateVisibility);
@@ -194,11 +212,30 @@ export function CameraDetails({
     }
   }
 
+  const liveRequested = Boolean(canLive && cameraOn && live);
+  const showLive = liveRequested && visible && !previewError;
+  const failLive = useCallback(() => {
+    if (onInlineError) onInlineError();
+    else setPreviewError(true);
+  }, [onInlineError]);
+
+  useEffect(() => {
+    if (!inline || !showLive || inlineReady) return;
+    // MJPEG can have decoded frames before the browser fires a load event.
+    const timer = window.setInterval(() => {
+      const image = imageButton.current?.querySelector("img");
+      if (image?.naturalWidth && image.naturalHeight) setInlineReady(true);
+    }, 100);
+    const deadline = window.setTimeout(failLive, 12000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(deadline);
+    };
+  }, [failLive, inline, inlineReady, showLive]);
+
   if (analysis === "disabled") return null;
   const data = typeof analysis === "object" ? analysis : undefined;
   const capturedAt = cameraOn && data?.captured_at !== failedFrame ? data?.captured_at : null;
-  const liveRequested = Boolean(canLive && cameraOn && live);
-  const showLive = liveRequested && visible && !previewError;
   const image = showLive ? liveUrl : capturedAt ? frameUrl(endpoint, capturedAt) : null;
   const message = analysis === "error" ? label.ha_unavailable : !data ? label.loading
     : data.readability ? label[data.readability] : label[data.status as keyof typeof label] ?? label.waiting;
@@ -215,16 +252,18 @@ export function CameraDetails({
 
   return <section className="space-y-3" aria-label={label.title}>
     {!inline && !expanded && <h3 className="text-sm font-medium text-theme-primary">{label.title}</h3>}
-    {canLive && (!inline || previewError) && <Button type="button" size="sm" variant="outline" disabled={!cameraOn}
+    {canLive && !inline && <Button type="button" size="sm" variant="outline" disabled={!cameraOn}
       onClick={() => {
         setLive(!liveRequested || previewError);
         setPreviewError(false);
       }}>
       {liveRequested && !previewError ? label.stopLive : label.live}
     </Button>}
+    {inline && showLive && !inlineReady && <p role="status" className="text-sm text-theme-secondary">{label.loading}</p>}
     {liveRequested && previewError && <p role="status" className="text-sm text-theme-secondary">{label.liveError}</p>}
     {image && (
       <button ref={imageButton} type="button" aria-expanded={expanded}
+        hidden={inline && !inlineReady} disabled={testOnly}
         aria-label={expanded ? label.collapse : label.expand}
         onClick={() => setExpanded(!expanded)}
         className="relative mx-auto block aspect-video w-full max-w-[max(10rem,calc((85dvh_-_8rem)*16/9))] overflow-hidden rounded-xl border border-theme bg-black">
@@ -232,14 +271,14 @@ export function CameraDetails({
           loading={showLive ? "eager" : undefined}
           alt={showLive ? label.live : label.image} fill unoptimized className="object-contain"
           style={{ transform: "scale(" + zoom + ")" }}
-          onError={() => showLive ? setPreviewError(true) : setFailedFrame(capturedAt ?? undefined)} />
-        {!expanded && <span className="absolute bottom-2 right-2 rounded bg-black/75 p-1.5 text-white">
+          onError={() => showLive ? failLive() : setFailedFrame(capturedAt ?? undefined)} />
+        {!expanded && !testOnly && <span className="absolute bottom-2 right-2 rounded bg-black/75 p-1.5 text-white">
           <Maximize2 aria-hidden className="size-4" />
         </span>}
       </button>
     )}
-    {(image || canLive) && <div className="flex flex-wrap items-end gap-3">
-      {canLive && <div role="group" aria-label={label.move} className="flex flex-wrap gap-1">
+    {(inline ? showLive && inlineReady : image || canLive) && <div className="flex flex-wrap items-end gap-3">
+      {canLive && !testOnly && <div role="group" aria-label={label.move} className="flex flex-wrap gap-1">
         {(Object.keys(directions) as Direction[]).map(direction => {
           const Arrow = directions[direction];
           return <Button key={direction} type="button" size="sm" variant="outline"
@@ -249,19 +288,7 @@ export function CameraDetails({
           </Button>;
         })}
       </div>}
-      {image && <>
-        <label className="min-w-0 flex-1 space-y-1 text-sm text-theme-secondary">
-          <span className="flex items-center justify-between gap-2">
-            {label.zoom}<span className="tabular-nums text-theme-primary">{decimal.format(zoom)}×</span>
-          </span>
-          <input type="range" min={1} max={6} step={0.5} value={zoom}
-            className="block w-full accent-violet-500"
-            onChange={event => setZoom(Number(event.currentTarget.value))} />
-        </label>
-        <Button type="button" size="sm" variant="outline" disabled={zoom === 1} onClick={() => setZoom(1)}>
-          {label.resetZoom}
-        </Button>
-      </>}
+      {image && <CameraZoom language={language} label={label.zoom} resetLabel={label.resetZoom} zoom={zoom} setZoom={setZoom} />}
     </div>}
     {movement === "error" && <p role="status" className="text-sm text-theme-secondary">{label.moveError}</p>}
     {!inline && <div className="rounded-xl border border-theme bg-theme-overlay px-3 py-2 text-sm" role="status">
