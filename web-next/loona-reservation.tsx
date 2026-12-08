@@ -37,6 +37,21 @@ const copy = {
   },
 } as const;
 
+type StopOperation = { id: string; state: string; detail?: string | null };
+
+async function waitForStop(operation: StopOperation, fallback: string) {
+  const signal = AbortSignal.timeout(15000);
+  const url = "/api/loona/v1/operations/" + encodeURIComponent(operation.id);
+  let current = operation;
+  while (current.state !== "completed") {
+    if (current.state === "failed" || current.state === "cancelled") throw new Error(current.detail || fallback);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const response = await fetch(url, { cache: "no-store", signal });
+    if (!response.ok) throw new Error(fallback);
+    current = await response.json();
+  }
+}
+
 export function LoonaReservationControls({ language }: { language: keyof typeof copy }) {
   const t = copy[language];
   const [reservation, setReservation] = useState<Reservation>();
@@ -87,7 +102,8 @@ export function LoonaReservationControls({ language }: { language: keyof typeof 
       });
       const result = await response.json();
       if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : t.failed);
-      if (!stop) setReservation(result);
+      if (stop) await waitForStop(result, t.failed);
+      else setReservation(result);
       if (action === "release") setPreview(false);
     } catch (problem) {
       setError(problem instanceof Error && problem.name === "Error" ? problem.message : t.failed);

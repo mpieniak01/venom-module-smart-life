@@ -104,6 +104,7 @@ export function usePcCameras(enabled: boolean) {
     return () => {
       ++pending.inventory;
       ++pending.discovery;
+      setDetecting(false);
       media?.removeEventListener("devicechange", onDeviceChange);
     };
   }, [enabled, refresh]);
