@@ -12,6 +12,7 @@ from venom_core.api.transport_access import is_localhost_request, require_operat
 from venom_core.core.module_data_policy import resolve_module_state_path
 
 from ..activity_store import activity_data, activity_timezone_name
+from .operator_access import is_same_origin_request
 
 logger = logging.getLogger(__name__)
 _LOOPBACK_HOST = re.compile(
@@ -41,7 +42,7 @@ def operator_view_allowed(request: Request) -> bool:
     origin = request.headers.get("origin")
     return (
         request.headers.get("sec-fetch-site") not in {"cross-site", "same-site"}
-        and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}")
+        and (origin is None or is_same_origin_request(request))
     )
 
 

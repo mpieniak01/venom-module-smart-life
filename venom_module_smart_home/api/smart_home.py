@@ -42,6 +42,7 @@ from .ha_startup import (
     run_native_home_assistant,
     start_home_assistant,
 )
+from .operator_access import is_same_origin_request
 from .weather import router as weather_router
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -357,8 +358,7 @@ def smart_home_request(request: Request) -> None:
         raise HTTPException(403, detail="local_access_required")
     require_operator_request(request)
     if request.method == "POST":
-        expected_origin = f"{request.url.scheme}://{request.url.netloc}"
-        if request.headers.get("origin") != expected_origin:
+        if not is_same_origin_request(request):
             raise HTTPException(403, detail="same_origin_required")
         require_device_control()
 

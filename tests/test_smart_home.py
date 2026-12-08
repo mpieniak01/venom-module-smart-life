@@ -677,10 +677,20 @@ def test_live_stream_subscribes_only_to_configured_entities(smart_home_client, m
     assert "event: change" in response.text
 
 
-def test_trusted_lan_access_requires_verified_proxy_and_same_origin(smart_home_client, monkeypatch):
+@pytest.mark.parametrize(
+    ("scheme", "port", "legacy_core"),
+    [("http", 3300, False), ("https", 3443, False), ("http", 3300, True)],
+)
+def test_trusted_lan_access_requires_verified_proxy_and_same_origin(
+    smart_home_client, monkeypatch, scheme, port, legacy_core
+):
+    if legacy_core:
+        monkeypatch.delattr(transport_access, "is_same_origin_request", raising=False)
+    elif scheme == "https" and not hasattr(transport_access, "is_same_origin_request"):
+        pytest.skip("HTTPS origin validation requires the paired Venom core update")
     client, home = smart_home_client
-    host = "192.168.10.44:3300"
-    origin = f"http://{host}"
+    host = f"192.168.10.44:{port}"
+    origin = f"{scheme}://{host}"
     operator_settings = SimpleNamespace(
         VENOM_OPERATOR_ACCESS="trusted_lan",
         VENOM_LAN_ORIGINS=f"{origin},http://localhost:3300",
