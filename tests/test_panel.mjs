@@ -66,7 +66,9 @@ test("keeps full metres in period summaries and kilometres in short readings", (
 });
 
 function mockWithoutWeather(t, handler) {
-  t.mock.method(globalThis, "fetch", (path, ...args) => path.endsWith("/weather/capabilities")
+  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation"
+    ? Promise.resolve(new Response(null, { status: 404 }))
+    : path.endsWith("/weather/capabilities")
     ? Promise.resolve(Response.json({ enabled: false }))
     : handler(path, ...args));
 }
@@ -1378,7 +1380,7 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
 });
 
 
-test("keeps the Monitoring thumbnail inside the mobile Pilot tile", async (t) => {
+test("keeps the Monitoring tile compact and preserves mobile camera details", async (t) => {
   const descriptor = Object.getOwnPropertyDescriptor(window, "matchMedia");
   t.after(() => {
     cleanup();
@@ -1401,16 +1403,17 @@ test("keeps the Monitoring thumbnail inside the mobile Pilot tile", async (t) =>
   });
   render(createElement("div", { "data-module-presentation": "embedded" }, createElement(SmartHomePage)));
 
-  const power = await screen.findByRole("button", { name: "Monitoring · Praca kamery" });
-  const tile = power.closest("[data-smart-home-device-card]");
-  const thumbnail = await within(tile).findByRole("button", { name: "Otwórz szczegóły kamery" });
-  assert.equal(power.contains(thumbnail), false);
-  assert.equal(within(tile).getByRole("img").getAttribute("alt"), "Klatka przekazana do analizy");
-  fireEvent.click(thumbnail);
-  assert.ok(await screen.findByRole("dialog"));
+  const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
+  const toggle = tile.getByRole("switch", { name: "Monitoring · Podgląd na żywo" });
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.equal(tile.queryByRole("img"), null);
+  fireEvent.click(tile.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  assert.equal(dialog.getByRole("switch", { name: "Monitoring · Praca kamery" }).getAttribute("aria-checked"), "true");
+  assert.ok(await dialog.findByRole("img", { name: "Klatka przekazana do analizy" }));
 });
 
-test("shows live preview and arrows in the Monitoring accordion and in enlarged details", async (t) => {
+test("shows live preview and arrows in the Monitoring tile and in enlarged details", async (t) => {
   t.after(cleanup);
   const camera = {
     entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
@@ -1448,17 +1451,29 @@ test("shows live preview and arrows in the Monitoring accordion and in enlarged 
     return Response.json([]);
   });
   render(createElement(SmartHomePage));
-  const toggle = await screen.findByRole("button", { name: "Monitoring · Sterowanie" });
-  const panel = document.getElementById(toggle.getAttribute("aria-controls"));
+  const panel = await screen.findByRole("article", { name: "Monitoring" });
   const preview = within(panel);
+  const toggle = preview.getByRole("switch", { name: "Monitoring · Podgląd na żywo" });
   const liveImage = { name: "Podgląd na żywo" };
-  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
   assert.equal(preview.queryByRole("img", liveImage), null);
-  assert.equal(screen.queryByRole("button", liveImage), null);
+
+  async function showFrame() {
+    await waitFor(() => {
+      const image = panel.querySelector('img[src$="/live"]');
+      assert.ok(image);
+      Object.defineProperties(image, {
+        naturalWidth: { configurable: true, value: 960 },
+        naturalHeight: { configurable: true, value: 540 },
+      });
+    });
+    return preview.findByRole("img", liveImage);
+  }
 
   fireEvent.click(toggle);
-  assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.match(preview.getByRole("img", liveImage).getAttribute("src"), /camera-analysis\/live$/);
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  assert.equal(preview.queryByRole("img", liveImage), null);
+  assert.match((await showFrame()).getAttribute("src"), /camera-analysis\/live$/);
   for (const name of ["W lewo", "W górę", "W dół", "W prawo"]) {
     assert.ok(preview.getByRole("button", { name }));
   }
@@ -1468,6 +1483,7 @@ test("shows live preview and arrows in the Monitoring accordion and in enlarged 
   assert.equal(panel.querySelector('img[src$="/live"]'), null);
 
   fireEvent.click(toggle);
+  await showFrame();
   fireEvent.click(preview.getByRole("button", { name: "Powiększ obraz" }));
   const dialog = await screen.findByRole("dialog");
   const controls = within(dialog);
@@ -1510,9 +1526,9 @@ test("shows live preview and arrows in the Monitoring accordion and in enlarged 
   ]);
   fireEvent.click(controls.getByRole("button", { name: "Zamknij" }));
   await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
-  assert.ok(preview.getByRole("img", liveImage));
+  assert.ok(await showFrame());
   fireEvent.click(toggle);
-  fireEvent.click(screen.getByRole("button", { name: "Monitoring", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
   const details = within(await screen.findByRole("dialog"));
   fireEvent.click(details.getByRole("button", liveImage));
   assert.ok(details.getByRole("img", liveImage));
