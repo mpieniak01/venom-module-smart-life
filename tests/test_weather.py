@@ -7,7 +7,8 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from venom_core.api.transport_access import TransportAccessMiddleware
+from venom_core.api import transport_access
+from venom_core.config import SETTINGS
 
 from venom_module_smart_home import weather_store as store
 from venom_module_smart_home.api import smart_home, weather
@@ -24,7 +25,7 @@ def sample(when, values, *, kind="weather", source="open_meteo"):
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     app = FastAPI()
-    app.add_middleware(TransportAccessMiddleware)
+    app.add_middleware(transport_access.TransportAccessMiddleware)
     app.include_router(smart_home.router)
     monkeypatch.setattr(weather, "weather_path", lambda: tmp_path / "weather.sqlite3")
     return TestClient(app, base_url=LOCAL_URL, client=("127.0.0.1", 1))
@@ -40,7 +41,25 @@ def test_refresh_is_operator_only_and_requires_same_origin(client):
     assert client.get(f"{PREFIX}/series").headers["Cache-Control"] == "no-store"
 
 
-def test_api_keeps_last_data_without_repeating_a_refresh(client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("use_https_proxy", [False, True])
+def test_api_keeps_last_data_without_repeating_a_refresh(
+    client, monkeypatch, tmp_path, use_https_proxy
+):
+    headers = {"Origin": LOCAL_URL}
+    if use_https_proxy:
+        if not hasattr(transport_access, "is_same_origin_request"):
+            pytest.skip("HTTPS origin validation requires the paired Venom core update")
+        host = "venom.test:3443"
+        origin = f"https://{host}"
+        monkeypatch.setattr(SETTINGS, "VENOM_OPERATOR_ACCESS", "trusted_lan")
+        monkeypatch.setattr(SETTINGS, "VENOM_LAN_ORIGINS", origin)
+        headers = {
+            "Origin": origin,
+            "Host": host,
+            "X-Venom-Proxy": "1",
+            "X-Venom-Shared-Entry": "1",
+            "X-Venom-Client-Address": "127.0.0.1",
+        }
     calls = []
 
     def collect(start, end, *, archive):
@@ -57,9 +76,8 @@ def test_api_keeps_last_data_without_repeating_a_refresh(client, monkeypatch, tm
     assert client.get(f"{PREFIX}/series").json()["status"] == "empty"
     assert not (tmp_path / "weather.sqlite3").exists()
 
-    same_origin = {"Origin": LOCAL_URL}
-    assert client.post(f"{PREFIX}/refresh", headers=same_origin).json() == {"status": "refreshing"}
-    assert client.post(f"{PREFIX}/refresh", headers=same_origin).json() == {"status": "partial"}
+    assert client.post(f"{PREFIX}/refresh", headers=headers).json() == {"status": "refreshing"}
+    assert client.post(f"{PREFIX}/refresh", headers=headers).json() == {"status": "partial"}
     assert len(calls) == 1
     assert calls[0][:2] == store.live_window(calls[0][1])
     assert calls[0][2] is False

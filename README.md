@@ -358,18 +358,36 @@ PYTHONPATH=modules/venom-module-smart-life .venv/bin/python -m uvicorn \
   --ssl-certfile /ścieżka/do/cert.pem --ssl-keyfile /ścieżka/do/key.pem
 ```
 
-Dla telefonu udostępnij port odbiornika w prywatnej sieci i użyj adresu HTTPS
-zgodnego z certyfikatem. Przy certyfikacie własnym potwierdź jego odcisk w
-ustawieniach **Server certificates** aplikacji. W zakładce **Health** włącz
-**Daily totals in payload** i wybierz metryki, które chcesz wysyłać. Dla tętna
-i SpO₂ wybierz domyślne **Every record**, które zachowuje identyfikatory
-pomiarów potrzebne do aktualizacji i usuwania. Dodaj adres kończący się na
-`/api/v1/smart-home/activity/sync`.
-Wklej tekst sekretu w ustawienie **Signing secret** danego adresu i wykonaj
-**Send test**. Potem uruchom synchronizację danych. **Send history** może
-uzupełnić wcześniejsze dni dostępne dla aplikacji. Przy wyłączonym PC aplikacja
-kolejkuje nieudane wysyłki w granicach pojemności swojej kolejki.
-[Konfiguracja podpisu i certyfikatu](https://github.com/owen282000/life-dashboard-companion-app/blob/main/docs/webhook.md#the-request)
+Dla telefonu udostępnij port odbiornika w prywatnej sieci. W **Health** ustaw
+pełny adres webhooka, np.
+`https://venom-host:8899/api/v1/smart-home/activity/sync`. Nazwa lub IP używane
+przez telefon muszą należeć do SAN certyfikatu. To osobne wejście HTTPS
+odbiornika. Czat, Pilot i odczyt aktywności korzystają z portu panelu.
+
+1. Przy naprawie istniejącego wpisu zapisz nowy URL i zachowaj **Signing secret**.
+   Przy pierwszej konfiguracji ustaw sekret odbiornika w tym jednym wpisie.
+2. Dla certyfikatu samopodpisanego otwórz **More → Advanced → Server
+   certificates**, wybierz host odbiornika, następnie **Trust this server’s
+   certificate → Read**. Porównaj cały odcisk SHA‑256 z certyfikatem na
+   serwerze i zatwierdź **Trust** po zgodności. Błąd
+   `Trust anchor for certification path not found` wskazuje na brak zaufania
+   w Life Dashboard. Po odnowieniu certyfikatu powtórz sprawdzenie odcisku.
+3. Na stronie celu użyj **Send test** po zapisaniu adresu. Odpowiedź `204`
+   potwierdza HTTPS i podpis. Próba wysyła wyłącznie sygnał testowy.
+4. Wybierz **Sync Now** i w Pilocie otwórz **Aktywność → 24 godziny**.
+   Sprawdź, czy przesunął się czas **Ostatnia synchronizacja z telefonu**.
+   Czas **Ostatni pomiar w bazie** pochodzi z danych, a **Ostatni odczyt
+   panelu** z pobrania widoku. Jeśli w bazie brakuje pomiarów z ostatnich 24 godzin,
+   starsze okresy nadal mogą zawierać dane.
+
+W zakładce **Health** włącz **Daily totals in payload** i wybierz metryki.
+Dla tętna i SpO₂ wybierz domyślne **Every record**, żeby zachować identyfikatory
+potrzebne do aktualizacji i usuwania. Przy przerwie w połączeniu aplikacja
+kolejkuje wysyłki w granicach pojemności kolejki. Po wznowieniu porównaj
+najnowszą próbę w **Logs** z czasem synchronizacji w Pilocie. **Send history**
+może uzupełnić wcześniejsze dni dostępne dla aplikacji.
+[Zaufanie do certyfikatu i synchronizacja](https://github.com/owen282000/life-dashboard-companion-app/blob/main/docs/usage.md#your-own-webhook) ·
+[Kontrakt podpisu HMAC](https://github.com/owen282000/life-dashboard-companion-app/blob/main/docs/webhook.md#the-request)
 
 Odbiornik jest przeznaczony dla jednej instalacji Life Dashboard. Po zmianie
 telefonu albo reinstalacji aplikacji ustaw nowy sekret podpisu i zwiększ
