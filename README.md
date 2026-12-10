@@ -201,7 +201,10 @@ Scal wybrane wpisy z istniejącym obiektem `scenes` lokalnego pliku
 `smart-home.json`, zachowując pozostałą konfigurację. Rozwiąż kolizje kluczy
 i przestrzegaj limitu 20 scen. Nie kopiuj szablonu ze znacznikami bez zmian.
 Jasność w JSON ma skalę 1–255; przy wyłączeniu pomijamy jasność i temperaturę.
-Sceny nie zmieniają TV, Ambilight ani innych urządzeń i nie mają harmonogramu.
+Wariant Venoma steruje wyłącznie światłami wymienionymi w `lights`. W wariancie
+HA aktywacja obejmuje wszystkie urządzenia zapisane w scenie, w tym TV lub
+Ambilight, jeśli zostały do niej dodane. Przed aktywacją sprawdź skład sceny w HA.
+Szablony nie zawierają harmonogramu.
 
 Najpierw otwórz zakładkę Sceny i użyj wyłącznie osobnej strzałki podglądu
 ([PR #15](https://github.com/mpieniak01/venom-module-smart-life/pull/15)).
