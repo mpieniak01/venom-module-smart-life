@@ -155,12 +155,18 @@ Dodatkowe odczyty do okna urządzenia można dopisać do `details` we wpisie w `
 
 Włącz historię odczytu przez `history: true` w `details`. Dla wykresu odczytu dodaj `chart: true` i jednostkę `unit`. Pole `energy_sensor` wskazuje czujnik zużycia energii obsługiwany przez statystyki Home Assistanta. Pole `vacuum_mode` wskazuje encję `select` odpowiadającą za tryb sprzątania H40. Opcje efektu światła pochodzą z `effect_list` w Home Assistancie.
 
-Zakładka **Sceny** korzysta z jawnych wpisów w `scenes`. Każdy wpis ma nazwę i albo `entity_id` istniejącej sceny Home Assistanta, albo `lights` z konfiguracją urządzeń oświetleniowych już włączonych do sterowania w `devices`.
+W zakładce **Sceny** kliknij kafelek, aby uruchomić scenę. Osobna strzałka obok kafelka rozwija podgląd. Dla wpisów `lights` podgląd pokazuje skonfigurowany stan, jasność i temperaturę barwową urządzeń z `devices`.
+
+Każdy wpis w `scenes` ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
 
 ```json
 {
   "scenes": {
-    "dobranoc": {"name": "Dobranoc", "entity_id": "scene.dobranoc"},
+    "dobranoc": {
+      "name": "Dobranoc",
+      "entity_id": "scene.dobranoc",
+      "description": "Ustawienia oświetlenia na noc."
+    },
     "wieczor": {
       "name": "Wieczór",
       "lights": {"light.lampka": {"state": "on", "brightness": 64, "color_temp_kelvin": 2700}}

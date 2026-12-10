@@ -642,21 +642,50 @@ def test_lists_and_activates_only_configured_scenes(smart_home_client):
     home["detail_states"] = {"scene.native": {"state": "unknown"}}
     path = smart_home.CONFIG_DIR / "smart-home.json"
     config = json.loads(path.read_text())
+    ceiling = "light.ceiling"
+    config["devices"].append({"entity_id": ceiling, "name": "Żyrandol", "power_control": True})
     config["scenes"] = {
-        "native": {"name": "Native", "entity_id": "scene.native"},
-        "evening": {"name": "Evening", "lights": {LIGHT: {"state": "on", "brightness": 64}}},
+        "native": {
+            "name": "Native", "entity_id": "scene.native", "description": "Ustawienia na noc.",
+        },
+        "evening": {
+            "name": "Evening",
+            "lights": {
+                LIGHT: {"state": "on", "brightness": 64, "color_temp_kelvin": 2700},
+                ceiling: {"state": "off"},
+            },
+        },
         "outside": {"name": "Outside", "lights": {"light.other": {"state": "on"}}},
     }
     path.write_text(json.dumps(config))
     url = "/api/v1/smart-home/scenes"
-    assert [item["available"] for item in client.get(url).json()] == [True, True, False]
+    response = client.get(url)
+    assert response.headers["cache-control"] == "no-store"
+    native, evening, outside = response.json()
+    assert [item["available"] for item in (native, evening, outside)] == [True, True, False]
+    assert native["description"] == "Ustawienia na noc." and native["lights"] == []
+    assert evening["lights"] == [
+        {
+            "entity_id": LIGHT, "name": "Lampka", "state": "on",
+            "brightness_pct": 25, "color_temp_kelvin": 2700,
+        },
+        {
+            "entity_id": ceiling, "name": "Żyrandol", "state": "off",
+            "brightness_pct": None, "color_temp_kelvin": None,
+        },
+    ]
+    assert outside["lights"] == []
+    assert home["commands"] == []
     assert client.post(url + "/missing/activate", headers=ORIGIN).status_code == 404
     assert client.post(url + "/outside/activate", headers=ORIGIN).status_code == 403
     assert client.post(url + "/native/activate").status_code == 403
     for name in ("evening", "native"):
         assert client.post(url + f"/{name}/activate", headers=ORIGIN).json() == {"accepted": True}
     assert home["commands"] == [
-        ("/api/services/scene/apply", {"entities": {LIGHT: {"state": "on", "brightness": 64}}}),
+        ("/api/services/scene/apply", {"entities": {
+            LIGHT: {"state": "on", "brightness": 64, "color_temp_kelvin": 2700},
+            ceiling: {"state": "off"},
+        }}),
         ("/api/services/scene/turn_on", {"entity_id": "scene.native"}),
     ]
 

@@ -513,20 +513,65 @@ test("refreshes silently and ignores stale device reads after a command", async 
 });
 
 
-test("lists scenes and sends activation using the configured scene ID", async (t) => {
+test("keeps direct scene activation separate from the effects disclosure", async (t) => {
   t.after(cleanup);
   const actions = [];
+  let loads = 0;
   mockFetch(t, async (path, request) => {
     if (path.endsWith("/devices")) return Response.json([]);
-    if (path.endsWith("/scenes")) return Response.json([{ id: "evening", name: "Wieczór", available: true }]);
+    if (path.endsWith("/scenes")) {
+      loads += 1;
+      return Response.json([
+        {
+          id: "evening", name: "Wieczór", available: true, description: "Światło do odpoczynku.",
+          lights: [
+            { entity_id: "light.lamp", name: "Lampka", state: "on", brightness_pct: 25, color_temp_kelvin: 2700 },
+            { entity_id: "light.ceiling", name: "Żyrandol", state: "off", brightness_pct: null, color_temp_kelvin: null },
+          ],
+        },
+        { id: "unavailable", name: "Dobranoc", available: false },
+      ]);
+    }
     actions.push([path, request.method]);
     return Response.json({ accepted: true });
   });
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Sceny" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Wieczór" }));
-  await screen.findByText("Home Assistant przyjął polecenie sceny.");
+  const eveningAction = await screen.findByRole("button", { name: "Uruchom scenę · Wieczór" });
+  const evening = eveningAction.closest("li");
+  const disclosure = within(evening).getByRole("button", { name: "Wieczór · Szczegóły sceny" });
+  assert.equal(disclosure.getAttribute("aria-expanded"), "false");
+  assert.equal(eveningAction.disabled, false);
+
+  fireEvent.click(disclosure);
+  assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(actions, []);
+  const effects = within(evening).getByRole("list", { name: "Ustawienia po uruchomieniu" });
+  within(effects).getByText("Lampka");
+  within(effects).getByText("Jasność 25%");
+  within(effects).getByText("Temperatura barwowa 2700 K");
+  within(effects).getByText("Wyłączy");
+  within(evening).getByText("Światło do odpoczynku.");
+  assert.equal(effects.contains(eveningAction), false);
+
+  const unavailableAction = screen.getByRole("button", { name: "Uruchom scenę · Dobranoc" });
+  const unavailable = unavailableAction.closest("li");
+  fireEvent.click(within(unavailable).getByRole("button", { name: "Dobranoc · Szczegóły sceny" }));
+  within(unavailable).getByText("Brak podglądu ustawień dla tej sceny.");
+  assert.equal(unavailableAction.disabled, true);
+  assert.equal(disclosure.getAttribute("aria-expanded"), "false");
+  assert.deepEqual(actions, []);
+
+  fireEvent.click(eveningAction);
+  await within(evening).findByText("Home Assistant przyjął polecenie sceny.");
   assert.deepEqual(actions, [["/api/v1/smart-home/scenes/evening/activate", "POST"]]);
+  assert.equal(disclosure.getAttribute("aria-expanded"), "false");
+
+  fireEvent.click(disclosure);
+  fireEvent.click(screen.getByRole("button", { name: "Odśwież sceny" }));
+  await waitFor(() => assert.equal(loads, 2));
+  assert.equal(disclosure.getAttribute("aria-expanded"), "true");
+  assert.equal(actions.length, 1);
 });
 
 
