@@ -1,0 +1,34 @@
+{
+  "scenes": {
+    "ha_poranek": {
+      "name": "Poranek (HA)",
+      "entity_id": "<HA_SCENE_ID_PORANEK>",
+      "description": "Lampka 65%, żyrandol 80%, 4000 K."
+    },
+    "ha_praca_pc": {
+      "name": "Praca przy PC (HA)",
+      "entity_id": "<HA_SCENE_ID_PRACA_PC>",
+      "description": "Lampka 85%, żyrandol 45%, 4500 K."
+    },
+    "ha_odpoczynek": {
+      "name": "Odpoczynek (HA)",
+      "entity_id": "<HA_SCENE_ID_ODPOCZYNEK>",
+      "description": "Lampka 35%, żyrandol 25%, 3000 K."
+    },
+    "ha_kino": {
+      "name": "Kino (HA)",
+      "entity_id": "<HA_SCENE_ID_KINO>",
+      "description": "Lampka 10%, 2700 K. Żyrandol wyłączony."
+    },
+    "ha_wieczor": {
+      "name": "Wieczór (HA)",
+      "entity_id": "<HA_SCENE_ID_WIECZOR>",
+      "description": "Lampka 20%, żyrandol 10%, 2700 K."
+    },
+    "ha_dobranoc": {
+      "name": "Dobranoc (HA)",
+      "entity_id": "<HA_SCENE_ID_DOBRANOC>",
+      "description": "Lampka i żyrandol wyłączone."
+    }
+  }
+}

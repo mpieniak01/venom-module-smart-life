@@ -1,0 +1,94 @@
+{
+  "scenes": {
+    "poranek": {
+      "name": "Poranek",
+      "description": "Jasne, neutralne światło wspierające rozpoczęcie dnia.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "on",
+          "brightness": 166,
+          "color_temp_kelvin": 4000
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "on",
+          "brightness": 204,
+          "color_temp_kelvin": 4000
+        }
+      }
+    },
+    "praca_pc": {
+      "name": "Praca przy PC",
+      "description": "Neutralne światło robocze i umiarkowane oświetlenie otoczenia monitora.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "on",
+          "brightness": 217,
+          "color_temp_kelvin": 4500
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "on",
+          "brightness": 115,
+          "color_temp_kelvin": 4500
+        }
+      }
+    },
+    "odpoczynek": {
+      "name": "Odpoczynek",
+      "description": "Ciepłe, rozproszone światło do relaksu, czytania i słuchania muzyki.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "on",
+          "brightness": 89,
+          "color_temp_kelvin": 3000
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "on",
+          "brightness": 64,
+          "color_temp_kelvin": 3000
+        }
+      }
+    },
+    "kino": {
+      "name": "Kino",
+      "description": "Przyciemnione światło boczne i wyłączony żyrandol. Bez zmiany stanu telewizora.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "on",
+          "brightness": 26,
+          "color_temp_kelvin": 2700
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "off"
+        }
+      }
+    },
+    "wieczor": {
+      "name": "Wieczór",
+      "description": "Delikatne, ciepłe oświetlenie sprzyjające wyciszeniu przed snem.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "on",
+          "brightness": 51,
+          "color_temp_kelvin": 2700
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "on",
+          "brightness": 26,
+          "color_temp_kelvin": 2700
+        }
+      }
+    },
+    "dobranoc": {
+      "name": "Dobranoc",
+      "description": "Wyłączenie lampki i żyrandola. Pozostałe urządzenia zachowują swój stan.",
+      "lights": {
+        "<ENTITY_ID_LAMPKA>": {
+          "state": "off"
+        },
+        "<ENTITY_ID_ZYRANDOL>": {
+          "state": "off"
+        }
+      }
+    }
+  }
+}
