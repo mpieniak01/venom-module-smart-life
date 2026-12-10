@@ -175,6 +175,38 @@ Każdy wpis w `scenes` ma nazwę i wskazuje albo `entity_id` istniejącej sceny 
 }
 ```
 
+### Przykładowe sceny oświetlenia na cały dzień
+
+Opcjonalne szablony (nie są automatycznie ładowane):
+
+- [Sceny Venoma](examples/daily-lighting.venom.example.json) — ustawienia świateł, pełny podgląd w Smart Life i Pilocie.
+- [Sceny Home Assistanta](examples/daily-lighting.ha.example.json) — odwołania do istniejących scen HA, z opisem informacyjnym zamiast szczegółowego podglądu.
+
+| Scena | Lampka | Żyrandol | Temperatura |
+| --- | ---: | ---: | ---: |
+| Poranek | 65% | 80% | 4000 K |
+| Praca przy PC | 85% | 45% | 4500 K |
+| Odpoczynek | 35% | 25% | 3000 K |
+| Kino | 10% | wył. | 2700 K |
+| Wieczór | 20% | 10% | 2700 K |
+| Dobranoc | wył. | wył. | — |
+
+Wybierz jeden wariant. Przed użyciem zastąp wszystkie znaczniki identyfikatorami
+z własnej instalacji. W wariancie Venoma światła muszą znajdować się w `devices`
+i mieć włączone sterowanie; sprawdź obsługiwany zakres jasności i temperatury
+każdego urządzenia. W wariancie HA najpierw skonfiguruj odpowiednie sceny w HA;
+opisy nie ustawiają parametrów i trzeba je aktualizować po zmianach w HA.
+
+Scal wybrane wpisy z istniejącym obiektem `scenes` lokalnego pliku
+`smart-home.json`, zachowując pozostałą konfigurację. Rozwiąż kolizje kluczy
+i przestrzegaj limitu 20 scen. Nie kopiuj szablonu ze znacznikami bez zmian.
+Jasność w JSON ma skalę 1–255; przy wyłączeniu pomijamy jasność i temperaturę.
+Sceny nie zmieniają TV, Ambilight ani innych urządzeń i nie mają harmonogramu.
+
+Najpierw otwórz zakładkę Sceny i użyj wyłącznie osobnej strzałki podglądu
+([PR #15](https://github.com/mpieniak01/venom-module-smart-life/pull/15)).
+Kliknięcie kafelka aktywuje scenę — nie jest podglądem.
+
 ### Sterowanie telewizorem
 
 Otwórz **Smart Home → Philips TV** na komputerze lub telefonie w zaufanej sieci Wi-Fi.
