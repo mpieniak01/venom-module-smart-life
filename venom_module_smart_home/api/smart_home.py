@@ -145,6 +145,7 @@ class SceneLight(BaseModel):
 
 class SceneConfig(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=100)]
+    description: Annotated[str, Field(min_length=1, max_length=240)] | None = None
     entity_id: SceneId | None = None
     lights: dict[LightId, SceneLight] = Field(default_factory=dict, max_length=16)
 
@@ -161,10 +162,20 @@ class SmartHomeConfig(BaseModel):
     scenes: dict[SceneKey, SceneConfig] = Field(default_factory=dict, max_length=20)
 
 
+class SceneLightView(BaseModel):
+    entity_id: LightId
+    name: str
+    state: Literal["on", "off"]
+    brightness_pct: int | None = None
+    color_temp_kelvin: int | None = None
+
+
 class SceneView(BaseModel):
     id: str
     name: str
     available: bool
+    description: str | None = None
+    lights: list[SceneLightView] = Field(default_factory=list)
 
 
 class LightState(BaseModel):
@@ -989,9 +1000,27 @@ async def scenes(response: Response) -> list[SceneView]:
                 key: state != "unavailable"
                 for key, (state, _) in zip(native, results, strict=True)
             }
+    names = {device.entity_id: device.name for device in config.devices}
     return [
         SceneView(
-            id=key, name=scene.name, available=availability.get(key, scene_enabled(config, scene)),
+            id=key,
+            name=scene.name,
+            available=availability.get(key, scene_enabled(config, scene)),
+            description=scene.description,
+            lights=[
+                SceneLightView(
+                    entity_id=eid,
+                    name=names[eid],
+                    state=light.state,
+                    brightness_pct=(
+                        brightness_percent(light.brightness)
+                        if light.state == "on" and light.brightness is not None else None
+                    ),
+                    color_temp_kelvin=light.color_temp_kelvin if light.state == "on" else None,
+                )
+                for eid, light in scene.lights.items()
+                if eid in names
+            ],
         )
         for key, scene in config.scenes.items()
     ]
