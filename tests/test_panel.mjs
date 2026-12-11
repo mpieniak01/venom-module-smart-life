@@ -593,7 +593,7 @@ test("renders camera detections and does not print encoded event states as senso
 
 test("TV sends only its supported controls and shows Home Assistant acceptance", async (t) => {
   t.after(cleanup);
-  const television = { volume_step: true, muted: false, apps: ["Netflix", "YouTube"], music: true };
+  const television = { volume_step: true, muted: false, apps: ["Netflix", "YouTube"], music: true, remote: true };
   const tv = { entity_id: "media_player.philips", name: "Philips", state: "on", power_control: false, television };
   const commands = [];
   const firstVolume = Promise.withResolvers();
@@ -623,6 +623,10 @@ test("TV sends only its supported controls and shows Home Assistant acceptance",
   assert.equal(volumeUp.getAttribute("aria-disabled"), "false");
   assert.equal(document.activeElement, volumeUp);
   const apps = screen.getByRole("group", { name: "Aplikacja TV" });
+  const pad = screen.getByRole("group", { name: "Pilot TV" });
+  const following = window.Node.DOCUMENT_POSITION_FOLLOWING;
+  assert.ok(volumeUp.compareDocumentPosition(pad) & following);
+  assert.ok(pad.compareDocumentPosition(apps) & following);
   assert.equal(within(apps).getAllByRole("button").length, 2);
   assert.ok(within(apps).getByRole("button", { name: "YouTube", exact: true }));
   assert.equal(screen.queryByRole("combobox", { name: "Aplikacja TV" }), null);

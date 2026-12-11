@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
 import type { DetailsCopy, Device, DeviceCommand } from "./devices";
+import { TelevisionRemote } from "./television-remote";
 
 function AppIcon({ name }: { name: string }) {
   if (name === "Netflix") {
@@ -21,12 +22,15 @@ function AppIcon({ name }: { name: string }) {
   return <AppWindow aria-hidden size={24} />;
 }
 
-export function TelevisionDetails({ television, disabled, copy, submit }: {
+export function TelevisionDetails({ television, offline, busy, copy: details, submit }: {
   television: NonNullable<Device["television"]>;
-  disabled: boolean;
-  copy: DetailsCopy["television"];
+  offline: boolean;
+  busy: boolean;
+  copy: Pick<DetailsCopy, "television" | "remote">;
   submit: (command: DeviceCommand) => Promise<boolean | undefined>;
 }) {
+  const copy = details.television;
+  const disabled = offline || busy;
   const muted = television.muted;
   const [selectedApp, setSelectedApp] = useState("");
   const [launchStatus, setLaunchStatus] = useState<"launching" | "launched" | "launchFailed">();
@@ -45,16 +49,16 @@ export function TelevisionDetails({ television, disabled, copy, submit }: {
   }
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
+      {(television.volume_step || muted !== null) && <div className="flex flex-wrap gap-2">
         {television.volume_step && (
           <>
             <Button type="button" variant="outline" size="sm" aria-disabled={disabled}
-              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+              className="min-h-11 flex-1 justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
               onClick={() => changeVolume({ action: "volume_down" })}>
               <Volume1 aria-hidden />{copy.down}
             </Button>
             <Button type="button" variant="outline" size="sm" aria-disabled={disabled}
-              className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+              className="min-h-11 flex-1 justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
               onClick={() => changeVolume({ action: "volume_up" })}>
               <Volume2 aria-hidden />{copy.up}
             </Button>
@@ -62,20 +66,23 @@ export function TelevisionDetails({ television, disabled, copy, submit }: {
         )}
         {muted !== null && (
           <Button type="button" variant="outline" size="sm" aria-disabled={disabled}
-            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+            className="min-h-11 flex-1 justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
             onClick={() => changeVolume({ action: "mute", muted: !muted })}>
             <VolumeX aria-hidden />{muted ? copy.unmute : copy.mute}
           </Button>
         )}
-      </div>
+      </div>}
+      {television.remote != null && (
+        <TelevisionRemote copy={details.remote} offline={offline || !television.remote} busy={busy} submit={submit} />
+      )}
       {television.apps.length > 0 && (
         <div className="space-y-2">
           {television.apps.length <= 2 ? (
-            <div className="flex flex-wrap gap-2" role="group" aria-label={copy.apps}>
+            <div className={television.apps.length === 2 ? "grid grid-cols-2 gap-2" : "grid"}
+              role="group" aria-label={copy.apps}>
               {television.apps.map(option => (
                 <Button key={option} type="button" variant="outline" aria-disabled={disabled || launching}
-                  className="flex-1 flex-col justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-                  style={{ minHeight: "4.5rem", minWidth: "5rem" }}
+                  className="min-h-14 min-w-0 justify-center gap-2 whitespace-normal rounded-xl px-2 text-center aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                   onClick={() => void launch(option)}>
                   <AppIcon name={option} />
                   <span className="text-xs">{option}</span>
@@ -104,13 +111,14 @@ export function TelevisionDetails({ television, disabled, copy, submit }: {
               </Button>
             </form>
           )}
-          <p data-smart-home-tv-feedback role="status" className="min-h-5 text-sm text-theme-secondary">
+          <p role="status" className="text-sm text-theme-secondary empty:sr-only">
             {launchStatus && copy[launchStatus]}
           </p>
         </div>
       )}
       {television.music && (
         <Button type="button" variant="outline" size="sm" disabled={disabled}
+          className="min-h-11 w-full justify-start whitespace-normal rounded-lg text-start"
           onClick={() => void submit({ endpoint: "television", data: { action: "music" } })}>
           <Music aria-hidden />{copy.music}
         </Button>
@@ -157,7 +165,7 @@ function YouTubeLink({ copy, disabled, submit }: {
           className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
           {copy.play}
         </Button>
-        <p data-smart-home-tv-feedback role="status" className="text-sm text-theme-secondary">{status && copy[status]}</p>
+        <p role="status" className="text-sm text-theme-secondary empty:sr-only">{status && copy[status]}</p>
       </form>
     </details>
   );
