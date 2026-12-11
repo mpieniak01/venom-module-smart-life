@@ -70,7 +70,7 @@ export function TelevisionRemote({ copy, offline, busy, submit }: {
   }
 
   return (
-    <section className="space-y-2 rounded-xl border border-theme bg-theme-surface p-3" aria-label={copy.title}>
+    <section className="space-y-2 rounded-xl border border-theme bg-theme-surface p-2.5" aria-label={copy.title}>
       <div className="text-sm font-semibold text-theme-primary">{copy.title}</div>
       <div className="mx-auto grid w-fit grid-cols-3 gap-1.5 rounded-xl p-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400"
         role="group" aria-label={copy.title} aria-describedby={hint} tabIndex={locked ? -1 : 0}
@@ -78,13 +78,13 @@ export function TelevisionRemote({ copy, offline, busy, submit }: {
         {navigation.map(({ key, icon: Icon, column, row }) => (
           <Button key={key} type="button" aria-label={copy.key[key]} disabled={locked}
             icon variant={key === "ok" ? "primary" : "outline"} className="rounded-xl px-0"
-            style={{ gridColumn: column, gridRow: row, width: "3.5rem", height: "3.5rem" }}
+            style={{ gridColumn: column, gridRow: row, width: "3rem", height: "3rem" }}
             onClick={() => void press(key)}>
             {Icon ? <Icon className="size-6" aria-hidden /> : "OK"}
           </Button>
         ))}
       </div>
-      <div className="flex flex-wrap justify-center gap-2">
+      <div className="mx-auto grid w-fit max-w-full grid-cols-2 gap-2">
         <Button type="button" variant="outline" className="min-h-11" disabled={locked}
           onClick={() => void press("back")}>
           <CornerUpLeft aria-hidden />{copy.key.back}
@@ -94,7 +94,7 @@ export function TelevisionRemote({ copy, offline, busy, submit }: {
           <House aria-hidden />{copy.key.home}
         </Button>
       </div>
-      <p className="text-center text-xs text-theme-muted" id={hint}>{copy.keyboard}</p>
+      <p className="text-center text-xs text-theme-muted [@media(pointer:coarse)]:sr-only" id={hint}>{copy.keyboard}</p>
     </section>
   );
 }

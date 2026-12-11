@@ -21,7 +21,6 @@ import { History, type Period } from "./history";
 
 import { Scenes } from "./scenes";
 import { TelevisionDetails } from "./television";
-import { TelevisionRemote } from "./television-remote";
 import { weatherCopy, type WeatherPeriod } from "./weather-data";
 import { WeatherView } from "./weather-view";
 
@@ -448,9 +447,6 @@ export default function SmartHomePage() {
           [data-smart-home-status] > p {
             margin-block: 0;
           }
-          [data-smart-home-tv-feedback] {
-            min-block-size: 2lh;
-          }
           [data-smart-home-device-grid] {
             align-items: start;
             gap: 1rem;
@@ -745,12 +741,8 @@ export default function SmartHomePage() {
                         submit={command => submit(device, command)} />
                     )}
                     {device.television && (
-                      <TelevisionDetails television={device.television} disabled={controlDisabled} copy={details.television}
-                        submit={command => submit(device, command)} />
-                    )}
-                    {device.television?.remote != null && (
-                      <TelevisionRemote copy={details.remote} offline={Boolean(issue) || !device.television.remote}
-                        busy={Boolean(pending)}
+                      <TelevisionDetails television={device.television} offline={Boolean(issue)} busy={Boolean(pending)}
+                        copy={details}
                         submit={command => submit(device, command)} />
                     )}
                     {mobilePilot ? vacuumActions : vacuum && <p className="text-sm text-theme-secondary">{issue ? "—" : state}</p>}
