@@ -71,8 +71,12 @@ function initialLights(scene?: Scene): Record<string, LightSetting> {
 }
 
 function sceneId(name: string) {
-  return name.toLowerCase().replaceAll("ł", "l").normalize("NFKD").replace(/\p{M}/gu, "")
-    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60) || crypto.randomUUID().replaceAll("-", "_");
+  const slug = name.toLowerCase().replaceAll("ł", "l").normalize("NFKD").replace(/\p{M}/gu, "")
+    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
+  if (slug) return slug;
+
+  const nonce = crypto.getRandomValues(new Uint32Array(4));
+  return "scene_" + Array.from(nonce, word => word.toString(16).padStart(8, "0")).join("");
 }
 
 function SceneEditor({ scene, labels, copy, close, complete }: {
