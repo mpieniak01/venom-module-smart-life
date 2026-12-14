@@ -607,7 +607,9 @@ test("edits Venom scenes without rounding stored light settings", async (t) => {
   fireEvent.change(screen.getByRole("spinbutton", { name: "Jasność (%)" }), { target: { value: "25" } });
   fireEvent.click(screen.getByRole("button", { name: "Zapisz" }));
   await screen.findByText("Zapisano scenę.");
-  assert.deepEqual(actions[0], [scenePath, "POST", { id: "wieczor", name: "Wieczór", description: null,
+  const newId = actions[0][2].id;
+  assert.match(newId, /^wieczor_[0-9a-f]{32}$/);
+  assert.deepEqual(actions[0], [scenePath, "POST", { id: newId, name: "Wieczór", description: null,
     lights: { "light.lamp": { state: "on", brightness: 64 } } }]);
 
   fireEvent.click(await screen.findByRole("button", { name: "Wieczór · Szczegóły sceny" }));

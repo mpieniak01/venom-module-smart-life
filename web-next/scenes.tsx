@@ -72,11 +72,10 @@ function initialLights(scene?: Scene): Record<string, LightSetting> {
 
 function sceneId(name: string) {
   const slug = name.toLowerCase().replaceAll("ł", "l").normalize("NFKD").replace(/\p{M}/gu, "")
-    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 60);
-  if (slug) return slug;
-
+    .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
   const nonce = crypto.getRandomValues(new Uint32Array(4));
-  return "scene_" + Array.from(nonce, word => word.toString(16).padStart(8, "0")).join("");
+  const suffix = Array.from(nonce, word => word.toString(16).padStart(8, "0")).join("");
+  return (slug || "scene").slice(0, 60 - suffix.length - 1) + "_" + suffix;
 }
 
 function SceneEditor({ scene, labels, copy, close, complete }: {
@@ -270,7 +269,6 @@ export function Scenes({ copy, offline, refresh }: {
   }
 
   useEffect(() => {
-
     const controller = new AbortController();
     void fetch(api + "/scenes", { cache: "no-store", signal: controller.signal }).then(async response => {
       if (!response.ok) throw new Error("Scenes request failed");
@@ -282,7 +280,7 @@ export function Scenes({ copy, offline, refresh }: {
       if (!controller.signal.aborted) setLoadState("error");
     });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, offline]);
 
   async function activate(scene: Scene) {
     setPending(scene.id);

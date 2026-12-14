@@ -172,10 +172,10 @@ class SmartLifeConversation:
             return True
         try:
             config = smart_home.load_device_config()
+            if command.kind == "scene":
+                return bool(_matching_scenes(config, command.name))
         except HTTPException:
             return False
-        if command.kind == "scene":
-            return bool(_matching_scenes(config, command.name))
         return any(matches_device(device, command.name) for device in config.devices)
 
     async def handle(self, text: str, context: ConversationContext) -> str | None:

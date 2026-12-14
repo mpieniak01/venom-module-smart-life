@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from venom_core.api import transport_access
 
@@ -467,19 +467,23 @@ def test_raw_brightness_requires_exact_maximum(smart_home_client):
     assert home["commands"][-1][1] == {"entity_id": LIGHT, "brightness": 255}
 
 
-def test_group_reported_maximum_requires_maximum_on_each_member(smart_home_client, monkeypatch):
+def test_group_and_scene_confirmation_requires_matching_members(smart_home_client, monkeypatch):
     client, home = smart_home_client
     config_file = smart_home.CONFIG_DIR / "smart-home.json"
     config = json.loads(config_file.read_text())
     config["devices"][0]["brightness_members"] = ["light.other_member"]
+    config["scenes"] = {
+        "max": {"name": "Max", "lights": {LIGHT: {"state": "on", "brightness": 255}}},
+    }
     config_file.write_text(json.dumps(config))
     home["state"] = "on"
     home["light_attributes"] = {"supported_color_modes": ["brightness"], "brightness": 255}
     entity_reader = smart_home.read_entity
+    member_brightness = 186
 
     async def read_entity(client, entity):
         if entity == "light.other_member":
-            return "on", {"brightness": 186}
+            return "on", {"brightness": member_brightness}
         return await entity_reader(client, entity)
 
     monkeypatch.setattr(smart_home, "read_entity", read_entity)
@@ -489,6 +493,16 @@ def test_group_reported_maximum_requires_maximum_on_each_member(smart_home_clien
                          json={"kind": "brightness_raw", "value": 255})
     assert result.status_code == 200
     assert result.json()["confirmed"] is False
+
+    home["confirm"] = False
+    url = "/api/v1/smart-home/scenes/max/activate"
+    response = client.post(url, headers=ORIGIN)
+    assert response.status_code == 200
+    assert response.json() == {
+        "accepted": True, "confirmed": False, "confirmed_targets": 0, "total_targets": 1,
+    }
+    member_brightness = 255
+    assert client.post(url, headers=ORIGIN).json()["confirmed"] is True
 
 
 def test_outlet_uses_switch_services(smart_home_client):
@@ -726,6 +740,28 @@ def test_scene_edit_is_shared_and_checks_revision_and_origin(smart_home_client):
     assert client.delete(url + "/noc?revision=1", headers=ORIGIN).status_code == 409
     assert client.delete(url + "/noc?revision=2", headers=ORIGIN).status_code == 204
     assert client.get(url).json() == []
+
+
+def test_scene_inventory_rejects_duplicate_entities_with_distinct_keys(smart_home_client):
+    client, _ = smart_home_client
+    path = smart_home.CONFIG_DIR / "smart-home.json"
+    cfg = json.loads(path.read_text())
+    cfg["devices"].append({**cfg["devices"][0], "device_id": "duplicate_light"})
+    path.write_text(json.dumps(cfg))
+    response = client.get("/api/v1/smart-home/scenes")
+    assert response.status_code == 503
+    assert response.json()["detail"] == "not_configured"
+
+
+def test_scene_conversation_skips_an_unavailable_library(smart_home_client, monkeypatch):
+    def unavailable(_config):
+        raise HTTPException(503, detail="scene_store_unavailable")
+
+    monkeypatch.setattr(smart_home, "configured_scenes", unavailable)
+    provider = create_provider(None)
+    turn = SimpleNamespace(actor="chat", operator_access=True)
+    assert not provider.accepts("uruchom scenę noc", turn)
+    assert provider.accepts("/dom uruchom scenę noc", turn)
 
 
 def test_scene_definition_survives_change_of_transport_entity(smart_home_client):

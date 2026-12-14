@@ -160,9 +160,13 @@ W zakładce **Sceny** kliknij kafelek, aby uruchomić scenę. Osobna strzałka o
 Sceny edytujesz w Smart Life lub Pilocie. Oba widoki oraz czat korzystają z jednej
 biblioteki w pliku `home.sqlite3` w katalogu danych modułu. Przy pierwszym odczycie
 Venom importuje wpisy `scenes` z konfiguracji JSON i zachowuje ich kolejność.
-Kolejna edycja odbywa się w panelu. Możesz powiązać światło ze stałym identyfikatorem
-`device_id` w inwentarzu. Przy zmianie encji HA pozostaw ten identyfikator.
-Zapis korzysta z rewizji, więc równoległa edycja starszej wersji zgłasza konflikt.
+Kolejna edycja odbywa się w panelu. Jeśli światło ma mieć stały `device_id`,
+ustaw go w inwentarzu przed pierwszym importem scen. Przy zmianie encji HA
+pozostaw ten identyfikator. Jeśli dodasz go do światła używanego już przez
+zapisaną scenę, otwórz scenę w edytorze, usuń stary cel, dodaj światło pod nowym
+identyfikatorem, odtwórz jego ustawienia i zapisz scenę. Restart zachowuje
+dotychczasowe klucze. Zapis korzysta z rewizji, więc równoległa edycja starszej
+wersji zgłasza konflikt.
 
 Każdy wpis w `scenes` przed migracją ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
 

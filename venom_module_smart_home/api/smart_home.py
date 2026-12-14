@@ -178,6 +178,9 @@ class SmartHomeConfig(BaseModel):
         ids = [device.device_id or device.entity_id for device in self.devices]
         if len(set(ids)) != len(ids):
             raise ValueError("Duplicate Smart Home device ID")
+        entities = {device.entity_id for device in self.devices}
+        if len(entities) != len(self.devices):
+            raise ValueError("Duplicate Smart Home entity ID")
         return self
 
 
@@ -675,16 +678,21 @@ async def read_television(
     )
 
 
+async def read_member_brightness(
+    client: httpx.AsyncClient, members: list[str],
+) -> dict[str, int | None]:
+    readings = await asyncio.gather(*(read_entity(client, member) for member in members))
+    return {
+        member: light_state(attrs).brightness if member_state == "on" else None
+        for member, (member_state, attrs) in zip(members, readings, strict=True)
+    }
+
+
 async def read_device(client: httpx.AsyncClient, device: DeviceConfig) -> DeviceState:
     state, attributes = await read_entity(client, device.entity_id)
     light = light_state(attributes) if device.entity_id.startswith("light.") else None
     if light is not None and device.brightness_members:
-        members = device.brightness_members
-        readings = await asyncio.gather(*(read_entity(client, member) for member in members))
-        light.member_brightness = {
-            member: light_state(attrs).brightness if member_state == "on" else None
-            for member, (member_state, attrs) in zip(members, readings, strict=True)
-        }
+        light.member_brightness = await read_member_brightness(client, device.brightness_members)
     features = attributes.get("supported_features")
     vacuum_actions = [
         action
@@ -1240,20 +1248,24 @@ async def run_scene(scene_id: str) -> dict[str, bool | int]:
 
 
 async def confirm_scene_light(
-    client: httpx.AsyncClient, entity_id: str, target: SceneLight,
+    client: httpx.AsyncClient, device: DeviceConfig, target: SceneLight,
 ) -> bool:
     for retry in range(3):
         if retry:
             await asyncio.sleep(.2)
         try:
-            power, attributes = await read_entity(client, entity_id)
+            power, attributes = await read_entity(client, device.entity_id)
+            if power != target.state:
+                continue
+            if power == "off":
+                return True
+            light = light_state(attributes)
+            if target.brightness is not None and device.brightness_members:
+                light.member_brightness = await read_member_brightness(
+                    client, device.brightness_members,
+                )
         except HTTPException:
             return False
-        if power != target.state:
-            continue
-        if power == "off":
-            return True
-        light = light_state(attributes)
         if target.brightness is not None and not brightness_matches(light, target.brightness):
             continue
         kelvin = light.kelvin
@@ -1281,16 +1293,18 @@ async def apply_scene(
         devices = scene_devices(config)
         if not scene.lights.keys() <= devices.keys():
             raise HTTPException(403, detail="scene_not_allowed")
-        targets = {devices[key].entity_id: light for key, light in scene.lights.items()}
         await query(client, "POST", "services/scene/apply", json={
-            "entities": {eid: light.model_dump(exclude_none=True) for eid, light in targets.items()}
+            "entities": {
+                devices[key].entity_id: light.model_dump(exclude_none=True)
+                for key, light in scene.lights.items()
+            }
         })
         matches = await asyncio.gather(*(
-            confirm_scene_light(client, eid, light) for eid, light in targets.items()
+            confirm_scene_light(client, devices[key], light) for key, light in scene.lights.items()
         ))
         return {
             "accepted": True, "confirmed": all(matches), "confirmed_targets": sum(matches),
-            "total_targets": len(targets),
+            "total_targets": len(matches),
         }
 
 
