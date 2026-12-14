@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Fan } from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 
 import { api } from "./devices";
 
@@ -23,6 +25,7 @@ type Rule = {
 };
 type Device = { id: string; name: string; capabilities: string[]; boost_guaranteed: boolean; boost_supervised?: boolean };
 type Capabilities = { devices: Device[]; scenes: { id: string; name: string }[] };
+type EditorSelection = { rule?: Rule; purifier?: Device };
 type Run = {
   id: string; status: string; started_at: string; updated_at: string; deadline?: string | null;
   reason: string; error?: string | null; confirmed?: boolean | null;
@@ -35,8 +38,14 @@ const messages = {
   pl: {
     tab: "Automatyzacje", add: "Nowa automatyzacja", refresh: "Odśwież", empty: "Brak automatyzacji.",
     name: "Nazwa", edit: "Edytuj", remove: "Usuń", confirmDelete: "Usunąć automatyzację?",
-    enabled: "Włączona", disabled: "Wyłączona", enable: "Włącz", disable: "Wyłącz",
+    enabled: "Włączona", disabled: "Wyłączona",
     trigger: "Warunek uruchomienia", stateChange: "Zmiana stanu", rpmFall: "Spadek obrotów",
+    configure: "Ustaw dodatkowe oczyszczanie", noRule: "Brak skonfigurowanej reguły.",
+    noRpm: "Do konfiguracji tej reguły urządzenie musi udostępniać odczyt obrotów.",
+    ruleSwitch: "Automatyzacja", extraTime: "Dodatkowy czas pracy", seconds: "s", rpmUnit: "obr./min",
+    autoFall: "W trybie Auto, po przejściu z wysokich na niskie obroty.",
+    afterBoost: "Po dodatkowej pracy urządzenie wraca do trybu Auto.",
+    supervisedState: "Próba nadzorowana", durationForTest: "Próba nadzorowana wymaga czasu pracy poniżej 300 s.",
     device: "Urządzenie", capability: "Odczyt", choose: "Wybierz", value: "Wartość docelowa",
     previous: "Poprzednia wartość (opcjonalna)", valueType: "Typ wartości", previousType: "Typ poprzedniej wartości", text: "Tekst",
     number: "Liczba", boolean: "Logiczny", yes: "Tak", no: "Nie",
@@ -61,8 +70,14 @@ const messages = {
   en: {
     tab: "Automations", add: "New automation", refresh: "Refresh", empty: "No automations.",
     name: "Name", edit: "Edit", remove: "Delete", confirmDelete: "Delete this automation?",
-    enabled: "Enabled", disabled: "Disabled", enable: "Enable", disable: "Disable",
+    enabled: "Enabled", disabled: "Disabled",
     trigger: "Trigger", stateChange: "State change", rpmFall: "RPM drop",
+    configure: "Set up extra purification", noRule: "No rule configured.",
+    noRpm: "This rule needs an RPM reading from the device.",
+    ruleSwitch: "Automation", extraTime: "Extra run time", seconds: "s", rpmUnit: "RPM",
+    autoFall: "In Auto mode, after the fan slows from high to low speed.",
+    afterBoost: "The purifier returns to Auto mode after the extra run.",
+    supervisedState: "Supervised trial", durationForTest: "A supervised trial requires a run time below 300 s.",
     device: "Device", capability: "Reading", choose: "Select", value: "Target value",
     previous: "Previous value (optional)", valueType: "Value type", previousType: "Previous value type", text: "Text",
     number: "Number", boolean: "Boolean", yes: "Yes", no: "No",
@@ -87,8 +102,14 @@ const messages = {
   de: {
     tab: "Automatisierungen", add: "Neue Automatisierung", refresh: "Aktualisieren", empty: "Keine Automatisierungen.",
     name: "Name", edit: "Bearbeiten", remove: "Löschen", confirmDelete: "Automatisierung löschen?",
-    enabled: "Aktiviert", disabled: "Deaktiviert", enable: "Aktivieren", disable: "Deaktivieren",
+    enabled: "Aktiviert", disabled: "Deaktiviert",
     trigger: "Auslöser", stateChange: "Zustandsänderung", rpmFall: "Drehzahlabfall",
+    configure: "Zusätzliche Luftreinigung einrichten", noRule: "Keine Regel eingerichtet.",
+    noRpm: "Diese Regel benötigt einen Drehzahlmesswert vom Gerät.",
+    ruleSwitch: "Automatisierung", extraTime: "Zusätzliche Laufzeit", seconds: "s", rpmUnit: "U/min",
+    autoFall: "Im Automatikmodus, nach dem Wechsel von hoher auf niedrige Drehzahl.",
+    afterBoost: "Nach der zusätzlichen Laufzeit kehrt das Gerät in den Automatikmodus zurück.",
+    supervisedState: "Beaufsichtigter Test", durationForTest: "Ein beaufsichtigter Test benötigt eine Laufzeit unter 300 s.",
     device: "Gerät", capability: "Messwert", choose: "Auswählen", value: "Zielwert",
     previous: "Vorheriger Wert (optional)", valueType: "Werttyp", previousType: "Vorheriger Werttyp", text: "Text",
     number: "Zahl", boolean: "Boolesch", yes: "Ja", no: "Nein",
@@ -211,14 +232,15 @@ function ruleId() {
   return `rule_${nonce[0].toString(36)}${nonce[1].toString(36)}`;
 }
 
-function RuleEditor({ rule, capabilities, copy, save, close, pending }: {
-  rule?: Rule; capabilities: Capabilities; copy: Copy; save: (payload: Rule) => void; close: () => void; pending: boolean;
+function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }: {
+  rule?: Rule; purifier?: Device; capabilities: Capabilities; copy: Copy;
+  save: (payload: Rule) => void; close: () => void; pending: boolean;
 }) {
   const initialTrigger = rule?.trigger;
   const initialAction = rule?.action;
   const [triggerType, setTrigger] = useState(initialTrigger?.type ?? "rpm_fall");
   const [actionType, setAction] = useState(initialAction?.type ?? "purifier_boost");
-  const [deviceId, setDeviceId] = useState(initialTrigger?.device_id ?? "");
+  const [deviceId, setDeviceId] = useState(purifier?.id ?? initialTrigger?.device_id ?? "");
   const [kind, setKind] = useState(valueKind(initialTrigger?.type === "state_change" ? initialTrigger.to : undefined));
   const [previousKind, setPreviousKind] = useState(valueKind(initialTrigger?.type === "state_change" ? initialTrigger.from_value ?? initialTrigger.to : undefined));
   const [error, setError] = useState<Status>();
@@ -228,6 +250,7 @@ function RuleEditor({ rule, capabilities, copy, save, close, pending }: {
   const rpm = initialTrigger?.type === "rpm_fall" ? initialTrigger : undefined;
   const transition = initialTrigger?.type === "state_change" ? initialTrigger : undefined;
   const originalBoost = initialAction?.type === "purifier_boost" ? initialAction : undefined;
+  const maxDuration = purifier?.boost_supervised && !purifier.boost_guaranteed ? 299 : 300;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -263,10 +286,11 @@ function RuleEditor({ rule, capabilities, copy, save, close, pending }: {
   }
 
   return <form onSubmit={submit} className={cardClass}>
-    <h3 className="font-semibold">{rule ? copy.edit : copy.add}</h3>
-    <Field label={copy.name}><input className={inputClass} name="name" defaultValue={rule?.name} maxLength={100} required /></Field>
+    <h3 className="font-semibold">{rule ? copy.edit : purifier ? copy.configure : copy.add}</h3>
+    <Field label={copy.name}><input className={inputClass} name="name" defaultValue={rule?.name ?? (purifier ? copy.boost : undefined)} maxLength={100} required /></Field>
     <fieldset className="grid gap-3 sm:grid-cols-2" disabled={pending}>
       <legend className="mb-2 font-medium">{copy.trigger}</legend>
+      {purifier ? <p className="text-sm text-theme-secondary sm:col-span-2">{copy.autoFall}</p> : <>
       <Field label={copy.trigger}><select className={inputClass} value={triggerType} onChange={(event) => {
         setTrigger(event.target.value as Rule["trigger"]["type"]);
         setDeviceId("");
@@ -276,6 +300,7 @@ function RuleEditor({ rule, capabilities, copy, save, close, pending }: {
       <Field label={copy.device}><select className={inputClass} value={deviceId} required onChange={event => setDeviceId(event.target.value)}>
         <Options choose={copy.choose} items={capabilities.devices.filter(item => usesRpm ? item.capabilities.includes("purifier.rpm") : item.capabilities.length > 0)} />
       </select></Field>
+      </>}
       {usesRpm ? <>
         <NumberField label={copy.high} name="high" min={1} max={20000} value={rpm?.high} />
         <NumberField label={copy.low} name="low" min={0} max={20000} value={rpm?.low} />
@@ -300,13 +325,13 @@ function RuleEditor({ rule, capabilities, copy, save, close, pending }: {
     </fieldset>
     <fieldset className="grid gap-3 sm:grid-cols-2" disabled={pending}>
       <legend className="mb-2 font-medium">{copy.action}</legend>
-      {usesRpm && <Field label={copy.action}><select className={inputClass} value={actionType}
+      {usesRpm && !purifier && <Field label={copy.action}><select className={inputClass} value={actionType}
         onChange={event => setAction(event.target.value as Rule["action"]["type"])}>
         <option value="purifier_boost">{copy.boost}</option><option value="scene">{copy.scene}</option>
       </select></Field>}
       {boost ? <>
         <NumberField label={copy.level} name="level" min={0} max={14} value={originalBoost?.level ?? 14} />
-        <NumberField label={copy.duration} name="duration" min={1} max={300} value={originalBoost?.duration_seconds ?? 60} />
+        <NumberField label={copy.duration} name="duration" min={1} max={maxDuration} value={originalBoost?.duration_seconds ?? 60} />
         {device && !device.boost_guaranteed && <p className="text-sm text-theme-secondary sm:col-span-2">{copy.unsupported}</p>}
       </> : <Field label={copy.sceneName}><select className={inputClass} name="scene" required
         defaultValue={initialAction?.type === "scene" ? initialAction.scene_id : ""}>
@@ -415,7 +440,7 @@ export function Automations({ language }: { language: string }) {
   const copy = automationCopy(language);
   const [rules, setRules] = useState<Rule[]>();
   const [capabilities, setCapabilities] = useState<Capabilities>();
-  const [editor, setEditor] = useState<Rule | "new">();
+  const [editor, setEditor] = useState<EditorSelection>();
   const [inspected, setInspected] = useState<string>();
   const [deleteId, setDeleteId] = useState<string>();
   const [supervised, setSupervised] = useState<Record<string, string>>({});
@@ -423,6 +448,20 @@ export function Automations({ language }: { language: string }) {
   const [error, setError] = useState<Status>();
   const [refresh, setRefresh] = useState(0);
   const inspectedRule = rules?.find(rule => rule.id === inspected);
+  const purifiers = capabilities?.devices.filter(device =>
+    device.capabilities.includes("purifier.mode") || device.capabilities.includes("purifier.rpm")) ?? [];
+  const purifierRules = rules?.filter(rule => rule.action.type === "purifier_boost" &&
+    purifiers.some(device => device.id === rule.trigger.device_id)) ?? [];
+  const otherRules = rules?.filter(rule => !purifierRules.includes(rule)) ?? [];
+
+  const forgetSupervision = useCallback((ruleId: string) => {
+    setSupervised(current => {
+      if (!(ruleId in current)) return current;
+      const next = { ...current };
+      delete next[ruleId];
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -450,6 +489,7 @@ export function Automations({ language }: { language: string }) {
         const saved = await request<Rule>(method === "POST" ? "" : endpoint, send(method, rule));
         setRules(items => method === "POST" ? [...(items ?? []), saved] : items?.map(item => item.id === rule.id ? saved : item));
       }
+      forgetSupervision(rule.id);
       setEditor(undefined);
       setDeleteId(undefined);
     } catch (reason) {
@@ -465,13 +505,14 @@ export function Automations({ language }: { language: string }) {
       capabilities?.devices.some(device => device.id === rule.trigger.device_id && device.boost_supervised)) ?? [];
     for (const rule of eligible) {
       void request<{ expires_at: string | null }>(`/${encodeURIComponent(rule.id)}/supervise`, { signal: abort.signal })
-        .then(result => { if (!abort.signal.aborted && result.expires_at) {
-          const until = result.expires_at;
-          setSupervised(current => ({ ...current, [rule.id]: until }));
-        } }, () => {});
+        .then(({ expires_at }) => {
+          if (abort.signal.aborted) return;
+          if (expires_at) setSupervised(current => ({ ...current, [rule.id]: expires_at }));
+          else forgetSupervision(rule.id);
+        }, () => {});
     }
     return () => abort.abort();
-  }, [rules, capabilities]);
+  }, [rules, capabilities, forgetSupervision]);
 
   useEffect(() => {
     const expiries = Object.values(supervised);
@@ -493,11 +534,7 @@ export function Automations({ language }: { language: string }) {
         setSupervised(current => ({ ...current, [rule.id]: expires_at }));
       } else {
         await request(endpoint, send("DELETE"));
-        setSupervised(current => {
-          const next = { ...current };
-          delete next[rule.id];
-          return next;
-        });
+        forgetSupervision(rule.id);
       }
     } catch (reason) {
       setError(status(reason));
@@ -506,61 +543,122 @@ export function Automations({ language }: { language: string }) {
     }
   }
 
+  function openEditor(selection: EditorSelection) {
+    setEditor(selection);
+    setInspected(undefined);
+    setDeleteId(undefined);
+    setError(undefined);
+  }
+
+  function renderEditor() {
+    if (!editor || !capabilities) return null;
+    const { rule, purifier } = editor;
+    return <RuleEditor key={rule?.id ?? purifier?.id ?? "new"} rule={rule} purifier={purifier}
+      capabilities={capabilities} copy={copy} pending={pending}
+      save={payload => void mutate(payload, rule ? "PUT" : "POST")} close={() => setEditor(undefined)} />;
+  }
+
+  function renderRule(rule: Rule, purifier?: Device) {
+    const device = purifier ?? capabilities?.devices.find(item => item.id === rule.trigger.device_id);
+    const boost = rule.action.type === "purifier_boost" ? rule.action : undefined;
+    const sceneId = rule.action.type === "scene" ? rule.action.scene_id : undefined;
+    const scene = capabilities?.scenes.find(item => item.id === sceneId);
+    const unsafe = Boolean(boost && !device?.boost_guaranteed);
+    const windowEnds = supervised[rule.id];
+    const canSupervise = Boolean(boost && device?.boost_supervised && !rule.enabled);
+    const testTooLong = Boolean(boost && boost.duration_seconds >= 300);
+    const hintId = `automation-${rule.id}-activation`;
+    const Heading = purifier ? "h4" : "h3";
+
+    return <li key={rule.id} className={purifier ? "min-w-0 space-y-3 border-t border-theme pt-3" : cardClass}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Heading className="min-w-0 break-words font-semibold">{rule.name}</Heading>
+        <div className="flex items-center gap-2">
+          <span className="text-sm text-theme-secondary">
+            {rule.enabled ? copy.enabled : windowEnds ? copy.supervisedState : copy.disabled}
+          </span>
+          <Switch checked={rule.enabled} aria-label={`${copy.ruleSwitch} · ${rule.name}`}
+            aria-describedby={unsafe && capabilities ? hintId : undefined}
+            disabled={pending || (!rule.enabled && unsafe)}
+            onCheckedChange={enabled => void mutate({ ...rule, enabled }, "PUT")} />
+        </div>
+      </div>
+      {purifier && boost && rule.trigger.type === "rpm_fall" ?
+        <dl className="grid gap-3 text-sm sm:grid-cols-[minmax(0,2fr)_1fr_1fr]">
+          <div className="min-w-0 rounded-md border border-theme p-3">
+            <dt className="text-theme-secondary">{copy.trigger}</dt>
+            <dd>{copy.autoFall}</dd>
+            <dd>≥ {rule.trigger.high} → ≤ {rule.trigger.low} {copy.rpmUnit} · {rule.trigger.stable_seconds} {copy.seconds}</dd>
+          </div>
+          <div className="rounded-md border border-theme p-3">
+            <dt className="text-theme-secondary">{copy.extraTime}</dt>
+            <dd className="font-medium">{boost.duration_seconds} {copy.seconds}</dd>
+          </div>
+          <div className="rounded-md border border-theme p-3">
+            <dt className="text-theme-secondary">{copy.level}</dt>
+            <dd className="font-medium">{boost.level}</dd>
+          </div>
+        </dl> : <p className="text-sm text-theme-secondary">
+          {rule.trigger.type === "rpm_fall" ? copy.rpmFall : copy.stateChange}
+          {device && ` · ${device.name}`} · {boost ? `${copy.boost} (${boost.duration_seconds} ${copy.seconds})` : scene?.name ?? copy.scene}
+        </p>}
+      {purifier && boost && <p className="text-sm text-theme-secondary">{copy.afterBoost}</p>}
+      {unsafe && capabilities && <p id={hintId} className="text-sm text-theme-secondary">{copy.unsupported}</p>}
+      {canSupervise && testTooLong && <p className="text-sm text-theme-secondary">{copy.durationForTest}</p>}
+      <div className="flex flex-wrap gap-2">
+        {canSupervise && <Button type="button" size="sm" variant="outline" disabled={pending || (!windowEnds && testTooLong)}
+          onClick={() => void supervise(rule, !windowEnds)}>{windowEnds ? copy.stop : copy.supervise}</Button>}
+        <Button type="button" size="sm" variant="outline" disabled={pending || !capabilities}
+          onClick={() => openEditor({ rule, purifier })}>{copy.edit}</Button>
+        <Button type="button" size="sm" variant="outline" disabled={pending}
+          onClick={() => {setInspected(rule.id); setEditor(undefined); setDeleteId(undefined);}}>{copy.inspect}</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={pending}
+          onClick={() => setDeleteId(rule.id)}>{copy.remove}</Button>
+      </div>
+      {windowEnds && !rule.enabled && <p role="status">{copy.supervised}{" "}
+        <time dateTime={windowEnds}>{new Date(windowEnds).toLocaleTimeString(language)}</time>.
+      </p>}
+      {deleteId === rule.id && <div className="space-y-2 rounded border border-theme p-2">
+        <p>{copy.confirmDelete}</p>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" disabled={pending} onClick={() => void mutate(rule, "DELETE")}>{copy.remove}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => setDeleteId(undefined)}>{copy.cancel}</Button>
+        </div>
+      </div>}
+    </li>;
+  }
+
   return <div className="space-y-3 pt-3">
     <div className="flex flex-wrap gap-2">
-      <Button type="button" disabled={pending || !capabilities || !rules} onClick={() => {
-        setEditor("new"); setInspected(undefined); setDeleteId(undefined); setError(undefined);
-      }}>{copy.add}</Button>
+      <Button type="button" disabled={pending || !capabilities || !rules}
+        onClick={() => openEditor({})}>{copy.add}</Button>
       <Button type="button" variant="outline" disabled={pending} onClick={() => {
         setEditor(undefined); setError(undefined); setRefresh(value => value + 1);
       }}>{copy.refresh}</Button>
     </div>
     {error && <p role="alert">{copy[error]}</p>}
     {!rules && !error && <p role="status">{copy.loading}</p>}
-    {rules?.length === 0 && <p>{copy.empty}</p>}
-    {editor && capabilities && <RuleEditor key={editor === "new" ? editor : editor.id}
-      rule={editor === "new" ? undefined : editor} capabilities={capabilities} copy={copy} pending={pending}
-      save={rule => void mutate(rule, editor === "new" ? "POST" : "PUT")} close={() => setEditor(undefined)} />}
-    {rules && rules.length > 0 && <ul className="grid gap-3 lg:grid-cols-2">{rules.map(rule => {
-      const device = capabilities?.devices.find(item => item.id === rule.trigger.device_id);
-      const sceneId = rule.action.type === "scene" ? rule.action.scene_id : undefined;
-      const scene = capabilities?.scenes.find(item => item.id === sceneId);
-      const unsafe = rule.action.type === "purifier_boost" && !device?.boost_guaranteed;
-      const windowEnds = supervised[rule.id];
-      return <li key={rule.id} className={cardClass}>
-        <h3 className="font-semibold">{rule.name}</h3>
-        <p className="text-sm text-theme-secondary">
-          {rule.enabled ? copy.enabled : copy.disabled} · {rule.trigger.type === "rpm_fall" ? copy.rpmFall : copy.stateChange}
-          {device && ` · ${device.name}`} · {rule.action.type === "scene" ? scene?.name ?? copy.scene :
-            `${copy.boost} (${rule.action.duration_seconds} s)`}
-        </p>
-        {unsafe && capabilities && <p className="text-sm text-theme-secondary">{copy.unsupported}</p>}
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={pending || (!rule.enabled && unsafe)}
-            onClick={() => void mutate({ ...rule, enabled: !rule.enabled }, "PUT")}>{rule.enabled ? copy.disable : copy.enable}</Button>
-          {!rule.enabled && rule.action.type === "purifier_boost" && device?.boost_supervised &&
-            <Button type="button" size="sm" variant="outline" disabled={pending}
-              onClick={() => void supervise(rule, !windowEnds)}>{windowEnds ? copy.stop : copy.supervise}</Button>}
-          <Button type="button" size="sm" variant="outline" disabled={pending || !capabilities} onClick={() => {
-            setEditor(rule); setInspected(undefined); setDeleteId(undefined); setError(undefined);
-          }}>{copy.edit}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={pending}
-            onClick={() => {setInspected(rule.id); setEditor(undefined); setDeleteId(undefined);}}>{copy.inspect}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={pending}
-            onClick={() => setDeleteId(rule.id)}>{copy.remove}</Button>
+    {editor && !editor.purifier && renderEditor()}
+    {rules && purifiers.map(device => {
+      const deviceRules = purifierRules.filter(rule => rule.trigger.device_id === device.id);
+      const configure = device.capabilities.includes("purifier.rpm");
+      return <section key={device.id} className={cardClass} aria-labelledby={`automation-device-${device.id}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id={`automation-device-${device.id}`} className="flex min-w-0 items-center gap-2 font-semibold">
+            <Fan size={18} className="shrink-0" aria-hidden="true" />
+            <span className="break-words">{device.name}</span>
+          </h3>
+          {deviceRules.length === 0 && configure && <Button type="button" size="sm" variant="outline" disabled={pending}
+            onClick={() => openEditor({ purifier: device })}>{copy.configure}</Button>}
         </div>
-        {windowEnds && !rule.enabled && <p role="status">{copy.supervised}{" "}
-          <time dateTime={windowEnds}>{new Date(windowEnds).toLocaleTimeString(language)}</time>.
-        </p>}
-        {deleteId === rule.id && <div className="space-y-2 rounded border border-theme p-2">
-          <p>{copy.confirmDelete}</p>
-          <div className="flex gap-2">
-            <Button type="button" size="sm" disabled={pending} onClick={() => void mutate(rule, "DELETE")}>{copy.remove}</Button>
-            <Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => setDeleteId(undefined)}>{copy.cancel}</Button>
-          </div>
-        </div>}
-      </li>;
-    })}</ul>}
+        {deviceRules.length > 0 ?
+          <ul className="space-y-3">{deviceRules.map(rule => renderRule(rule, device))}</ul> :
+          <p className="text-sm text-theme-secondary">{configure ? copy.noRule : copy.noRpm}</p>}
+        {editor?.purifier?.id === device.id && renderEditor()}
+      </section>;
+    })}
+    {rules?.length === 0 && purifiers.length === 0 && <p>{copy.empty}</p>}
+    {otherRules.length > 0 && <ul className="grid gap-3 lg:grid-cols-2">{otherRules.map(rule => renderRule(rule))}</ul>}
     {inspectedRule && <RunPanel key={`${inspectedRule.id}-${inspectedRule.revision}`} rule={inspectedRule} copy={copy}
       language={language} close={() => setInspected(undefined)} />}
   </div>;
