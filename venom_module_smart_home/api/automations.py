@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..automation_engine import evaluate
@@ -20,11 +22,17 @@ from ..automation_models import (
     RuleId,
     RuleMemory,
     RunRecord,
+    RunStatus,
     SceneAction,
 )
 from ..automation_store import AutomationStore, RuleConflict, RuleNotFound
 from ..xiaomi_lan import LanUnavailable
-from .automation_gateway import DeviceGateway, device_capabilities, supervision_allowed
+from .automation_gateway import (
+    DeviceGateway,
+    device_capabilities,
+    supervision_allowed,
+    venom_timer_allowed,
+)
 from .automation_runtime import database_path, rule_model, runtime, trigger_capability
 
 router = APIRouter(prefix="/automations")
@@ -35,6 +43,7 @@ class DeviceCapability(BaseModel):
     name: str
     capabilities: list[str]
     boost_guaranteed: bool = False
+    boost_venom_timer: bool = False
     boost_supervised: bool
 
 
@@ -63,6 +72,19 @@ class Supervision(BaseModel):
     expires_at: datetime | None
 
 
+class ExecutionState(BaseModel):
+    rule_id: RuleId
+    status: RunStatus
+    deadline: datetime | None
+    restored: bool | None
+    confirmation_delayed: bool
+
+
+class ExecutionSnapshot(BaseModel):
+    server_time: datetime
+    runs: list[ExecutionState]
+
+
 @contextmanager
 def rule_storage(*, write: bool = False) -> Iterator[AutomationStore | None]:
     from . import smart_home as home
@@ -79,6 +101,44 @@ def rule_storage(*, write: bool = False) -> Iterator[AutomationStore | None]:
         raise HTTPException(409, detail="automation_conflict") from exc
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise HTTPException(503, detail="automation_store_unavailable") from exc
+
+
+def execution_snapshot() -> ExecutionSnapshot:
+    with rule_storage() as store:
+        runs = store.current_runs() if store is not None else []
+    return ExecutionSnapshot(
+        server_time=datetime.now(timezone.utc),
+        runs=[
+            ExecutionState(
+                rule_id=run.rule_id, status=run.status,
+                deadline=run.deadline if run.confirmed else None,
+                restored=run.restored,
+                confirmation_delayed=run.status == "restoring" and run.error is not None,
+            )
+            for run in runs
+        ],
+    )
+
+
+async def execution_events() -> AsyncIterator[str]:
+    with runtime.run_updates() as changed:
+        while True:
+            changed.clear()
+            try:
+                snapshot = await asyncio.to_thread(execution_snapshot)
+            except HTTPException:
+                # The browser reconnects and reads a new snapshot when storage recovers.
+                return
+            yield f"data: {snapshot.model_dump_json()}\n\n"
+            await changed.wait()
+
+
+@router.get("/events")
+async def stream_executions() -> StreamingResponse:
+    return StreamingResponse(
+        execution_events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 def stored_rule(rule_id: str) -> AutomationRule:
@@ -99,7 +159,7 @@ def validate_rule(rule: AutomationRule) -> None:
     if isinstance(rule.action, SceneAction):
         if not any(row.id == rule.action.scene_id for row, _ in home.configured_scenes(config)):
             raise HTTPException(422, detail="scene_not_found")
-    elif rule.enabled:
+    elif rule.enabled and not venom_timer_allowed(source):
         raise HTTPException(409, detail="purifier_unattended_not_verified")
 
 
@@ -127,6 +187,7 @@ async def capabilities(response: Response) -> Capabilities:
                 name=device.name,
                 capabilities=device_capabilities(device),
                 boost_supervised=supervision_allowed(device),
+                boost_venom_timer=venom_timer_allowed(device),
             )
             for device in config.devices if device_capabilities(device)
         ],
@@ -155,6 +216,13 @@ async def update_automation(rule_id: RuleId, rule: AutomationRule) -> Automation
     prior = stored_rule(rule_id)
     if rule.enabled or rule.trigger != prior.trigger or rule.action != prior.action:
         validate_rule(rule)
+    if rule.enabled and not prior.enabled and isinstance(rule.action, PurifierBoost):
+        from . import smart_home as home
+
+        try:
+            await DeviceGateway(home.load_device_config()).read_purifier(rule.action.device_id)
+        except LanUnavailable as exc:
+            raise HTTPException(409, detail="purifier_lan_unavailable") from exc
     with rule_storage(write=True) as store:
         assert store is not None
         updated = rule_model(store.update(rule_id, rule.revision, rule_definition(rule)))

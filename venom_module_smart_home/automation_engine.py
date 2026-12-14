@@ -139,6 +139,7 @@ class AutomationEngine:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         allow_start: Callable[[AutomationRule], Awaitable[bool]] | None = None,
         device_guard: Callable[[str], AbstractAsyncContextManager[None]] | None = None,
+        resume_timer: Callable[[RunRecord], bool] | None = None,
     ) -> None:
         self.store = store
         self.gateway = gateway
@@ -146,11 +147,13 @@ class AutomationEngine:
         self._sleep = sleep
         self._allow_start = allow_start
         self._device_guard = device_guard
+        self._resume_timer = resume_timer
         self._history: dict[str, tuple[int, str, RuleMemory]] = {}
         self._device_locks: dict[str, asyncio.Lock] = {}
         self._device_runs: dict[str, RunRecord] = {}
         self._started_device_runs: set[str] = set()
         self._tasks: dict[str, asyncio.Task] = {}
+        self.action_finished = asyncio.Event()
         self._scenes_in_flight: set[str] = set()
         self._scene_schedule_locks: dict[str, asyncio.Lock] = {}
         self._rule_generations: dict[str, int] = {}
@@ -266,7 +269,9 @@ class AutomationEngine:
         return decision.model_copy(update={"run_id": run.id})
 
     def _task_done(self, run_id: str, task: asyncio.Task) -> None:
-        self._tasks.pop(run_id, None)
+        if self._tasks.get(run_id) is task:
+            self._tasks.pop(run_id, None)
+        self.action_finished.set()
         if not task.cancelled() and (error := task.exception()) is not None:
             logger.error("Smart Home automation run %s failed: %s", run_id, type(error).__name__)
 
@@ -299,13 +304,7 @@ class AutomationEngine:
             current = self._device_runs.get(run.device_id)
             if current is None or current.id != run.id or current.status != "pending":
                 return
-            active = await self._apply_boost(current, rule)
-        if active is not None and active.deadline is not None:
-            await self._sleep(max(0, (active.deadline - self._now()).total_seconds()))
-            async with self._device_section(run.device_id):
-                current = self._device_runs.get(run.device_id)
-                if current is not None and current.id == run.id and rule.id not in self._rule_stops:
-                    await self._restore(current)
+            await self._apply_boost(current, rule)
 
     def _can_start(self, rule: AutomationRule, run: RunRecord) -> bool:
         elapsed = (self._now() - run.started_at).total_seconds()
@@ -350,7 +349,7 @@ class AutomationEngine:
         else:
             await self._finish(run, "succeeded", confirmed=confirmed)
 
-    async def _apply_boost(self, run: RunRecord, rule: AutomationRule) -> RunRecord | None:
+    async def _apply_boost(self, run: RunRecord, rule: AutomationRule) -> None:
         action, device_id, level = rule.action, run.device_id, run.boost_level
         try:
             if (
@@ -358,27 +357,27 @@ class AutomationEngine:
                 or not await self._allowed(rule, run)
             ):
                 await self._finish(run, "cancelled", "rule_unavailable")
-                return None
+                return
             initial = await self.gateway.read_purifier(device_id)
             if not await self._allowed(rule, run):
                 await self._finish(run, "cancelled", "rule_unavailable")
-                return None
+                return
         except Exception:
             await self._finish(run, "failed", "purifier_unavailable")
-            return None
+            return
         if not initial.power or initial.mode != "auto":
             await self._finish(run, "cancelled", "purifier_not_in_auto")
-            return None
+            return
 
         duration = action.duration_seconds
         run = await self._persist(
             run, status="applying", original_level=initial.level,
-            deadline=self._now() + timedelta(seconds=duration + 10),
+            deadline=self._now() + timedelta(seconds=duration),
         )
         if not self._can_start(rule, run):
             reason = "rule_stopped" if rule.id in self._rule_stops else "rule_unavailable"
             await self._finish(run, "cancelled", reason)
-            return None
+            return
         level_write_accepted = await self._command(
             self.gateway.set_purifier_level(device_id, level),
         )
@@ -397,18 +396,16 @@ class AutomationEngine:
                 )
         except Exception:
             await self._persist(run, status="restoring", error="boost_state_unknown")
-            return None
+            return
 
         if not self._is_boosting(run, observed):
-            if observed.power and observed.mode == "auto" and (
-                observed.level != run.original_level
-            ):
-                await self._finish(run, "failed", "unconfirmed_favorite_change", confirmed=False)
+            if observed.power and observed.mode == "auto" and observed.level == level:
+                await self._restore(run, interrupted=True)
             else:
                 await self._finish(run, "cancelled", "boost_not_confirmed", confirmed=False)
-            return None
+            return
         confirmed_at = self._now()
-        return await self._persist(
+        await self._persist(
             run, status="boosting", confirmed=True, confirmed_at=confirmed_at,
             deadline=confirmed_at + timedelta(seconds=duration),
         )
@@ -458,49 +455,54 @@ class AutomationEngine:
             restored=True,
         )
 
+    @staticmethod
+    def _owns_restore_state(run: RunRecord, state: PurifierState) -> bool:
+        return state.power and state.mode != "sleep" and (
+            state.level == run.boost_level or (
+                state.level == run.original_level
+                and (state.mode == "auto" or run.restore_level_requested)
+            )
+        )
+
+    async def _request_auto(self, device_id: str) -> PurifierState:
+        await self._command(self.gateway.set_purifier_mode(device_id, "auto"))
+        return await self._confirm(device_id, lambda state: state.mode == "auto")
+
     async def _restore(self, run: RunRecord, *, interrupted: bool = False) -> None:
         device_id, original_level = run.device_id, run.original_level
         if device_id is None or original_level is None:
             await self._finish(run, "failed", "interrupted_before_confirmation")
             return
+        if run.restore_interrupted is None:
+            run = await self._persist(run, status="restoring", restore_interrupted=interrupted)
         try:
             current = await self.gateway.read_purifier(device_id)
-            if current.power and current.mode == "auto" and current.level == original_level:
-                await self._restored(run, interrupted=interrupted)
-                return
-            if not self._is_boosting(run, current) and not (
-                run.restore_level_requested and current.power and current.mode == "manual"
-                and current.level == original_level
-            ):
+            if not self._owns_restore_state(run, current):
                 await self._finish(run, "cancelled", "manual_state_changed")
-                return
-            run = await self._persist(run, status="restoring")
-            if current.level != original_level:
-                run = await self._persist(run, restore_level_requested=True)
-                await self._command(self.gateway.set_purifier_level(device_id, original_level))
-                current = await self._confirm(
-                    device_id, lambda state: state.level == original_level,
-                )
-            if not current.power or current.mode == "sleep" or (
-                current.level not in {original_level, run.boost_level}
-            ):
-                await self._finish(run, "cancelled", "manual_state_changed")
-                return
-            if current.level != original_level:
-                await self._persist(run, status="restoring", error="restore_level_unconfirmed")
                 return
             if current.mode == "manual":
-                await self._command(self.gateway.set_purifier_mode(device_id, "auto"))
-                current = await self._confirm(
-                    device_id, lambda state: state.power and state.mode == "auto",
-                )
+                current = await self._request_auto(device_id)
+            if current.mode == "auto" and self._owns_restore_state(run, current):
+                if current.level != original_level:
+                    run = await self._persist(run, restore_level_requested=True)
+                    await self._command(self.gateway.set_purifier_level(device_id, original_level))
+                    current = await self._confirm(
+                        device_id, lambda state: state.level == original_level,
+                    )
+                    # Some devices switch to Manual when their favorite level is written.
+                    if current.mode == "manual" and self._owns_restore_state(run, current):
+                        current = await self._request_auto(device_id)
         except Exception:
-            await self._persist(run, status="restoring", error="restore_unavailable")
+            await self._persist(run, error="restore_unavailable")
             return
-        if current.power and current.mode == "auto" and current.level == original_level:
-            await self._restored(run, interrupted=interrupted)
+        if not self._owns_restore_state(run, current):
+            await self._finish(run, "cancelled", "manual_state_changed")
+        elif current.mode != "auto":
+            await self._persist(run, error="restore_auto_unconfirmed")
+        elif current.level != original_level:
+            await self._persist(run, error="restore_level_unconfirmed")
         else:
-            await self._persist(run, status="restoring", error="restore_auto_unconfirmed")
+            await self._restored(run, interrupted=bool(run.restore_interrupted))
 
     async def stop_rule(self, rule_id: str) -> None:
         """Invalidate a rule's queued work and release any device state it still owns."""
@@ -597,15 +599,23 @@ class AutomationEngine:
         async with self.manual_control(device_id):
             pass
 
-    async def recover(self) -> None:
-        """Reconcile interrupted runs without repeating the original action."""
-        await self._recover()
+    async def recover(self, *, retry_interrupted: bool = True) -> datetime | None:
+        """Process due runs and return the earliest outstanding boost deadline."""
+        return await self._recover(retry_interrupted=retry_interrupted)
 
-    async def _recover(self, run_ids: set[str] | None = None) -> None:
-        for candidate in await self.store.active_runs():
+    async def _recover(
+        self, run_ids: set[str] | None = None, *, retry_interrupted: bool = True,
+    ) -> datetime | None:
+        next_deadline: datetime | None = None
+        active = await self.store.active_runs()
+        for candidate in sorted(active, key=lambda run: (
+            run.status != "boosting", run.deadline or run.started_at,
+        )):
             if run_ids is not None and candidate.id not in run_ids:
                 continue
-            if candidate.rule_id in self._rule_stops:
+            if candidate.rule_id in self._rule_stops or candidate.id in self._tasks:
+                continue
+            if not retry_interrupted and candidate.status != "boosting":
                 continue
             device_id = candidate.device_id
             if device_id is None:
@@ -617,8 +627,25 @@ class AutomationEngine:
                 task = self._tasks.get(candidate.id)
                 if task is not None and not task.done() and not task.cancelling():
                     continue
-                if current is not None and current.id == candidate.id:
-                    await self._restore(current, interrupted=True)
+                if current is None or current.id != candidate.id:
+                    continue
+                if not retry_interrupted and current.status != "boosting":
+                    continue
+                deadline = current.deadline if (
+                    current.status == "boosting" and current.confirmed_at is not None
+                ) else None
+                if deadline is not None and deadline > self._now():
+                    if not self._closing and (
+                        current.id in self._started_device_runs
+                        or (self._resume_timer is not None and self._resume_timer(current))
+                    ):
+                        self._started_device_runs.add(current.id)
+                        if next_deadline is None or deadline < next_deadline:
+                            next_deadline = deadline
+                        continue
+                interrupted = self._closing or deadline is None or deadline > self._now()
+                await self._restore(current, interrupted=interrupted)
+        return next_deadline
 
     async def aclose(self) -> None:
         self._closing = True

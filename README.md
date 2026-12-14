@@ -581,7 +581,8 @@ purifier.automation. Poniższe wartości pokazują kształt konfiguracji.
         "xiaomi_id": 123456789,
         "token_file": "purifier-lan.token"
       },
-      "allow_supervised": true
+      "allow_supervised": true,
+      "allow_venom_timer": true
     }
 
 Adres i numery encji należą do danej instalacji. Plik token_file jest w tym
@@ -594,15 +595,26 @@ nadal przechodzi przez skonfigurowane encje HA.
 
 W formularzu wybierz spadek RPM oraz dodatkowe oczyszczanie na tym samym
 urządzeniu. Zachowaj domyślne 60 sekund od potwierdzenia podbicia. Progi i czas
-stabilizacji ustal z odczytów rzeczywistych cykli Auto. Przy włączonym
-allow_supervised i działającym odczycie LAN operator może otworzyć na pięć
+stabilizacji ustal z odczytów rzeczywistych cykli Auto. Cykl obrotów liczy
+się tylko, gdy oczyszczacz jest włączony i pracuje w trybie Auto. Przed
+podbiciem Venom jeszcze raz odczytuje zasilanie i tryb urządzenia. Jeden
+harmonogram obsługuje odczyty, zapisane terminy wszystkich reguł i ponawianie
+po przerwie. Zostawia dwie sekundy przerwy między cyklami odczytu, a między
+nimi może obudzić się na najbliższy termin powrotu do Auto.
+
+Przy włączonym allow_supervised i działającym odczycie LAN operator może otworzyć na pięć
 minut próbę nadzorowaną, obserwując oczyszczacz. Zamknięcie próby kończy aktywne
 podbicie z próbą potwierdzenia powrotu do Auto. Jeżeli połączenie zanikło,
 Venom ponawia przywrócenie po odzyskaniu dostępu, o ile stan urządzenia nadal
 odpowiada zapisanej sekwencji. Historia pokazuje przywracanie, które wymaga
 sprawdzenia.
 
-Stałe włączenie reguły Xiaomi jest zablokowane do czasu potwierdzenia, że
-czas pracy ręcznej jest ograniczony także podczas zatrzymania backendu lub
-utraty łączności. Aby wycofać automatyzacje, wyłącz reguły, zakończ otwarte próby
-i sprawdź stan ostatnich przebiegów przed zmianą wersji. Zachowaj bazę scen.
+Ustaw allow_venom_timer dla urządzenia z działającym odczytem LAN i zapisem
+trybu przez HA, aby umożliwić stałe włączenie reguły. Venom zapisuje termin
+w bazie przed zmianą ustawień. Po potwierdzeniu podbicia odlicza ustawiony
+czas. Po awaryjnym restarcie podejmuje odliczanie z bazy albo przywraca Auto
+od razu, jeżeli termin minął. Przy planowym zatrzymaniu podejmuje próbę
+zakończenia podbicia. Bez łączności oczyszczacz może dłużej pracować ręcznie.
+Venom zachowuje oczekujące przywracanie i ponawia je po odzyskaniu dostępu.
+Powrót do Auto ma pierwszeństwo, a odczyt z urządzenia potwierdza wynik.
+Wyłączenie reguły kończy podbicie, za które nadal odpowiada Venom.

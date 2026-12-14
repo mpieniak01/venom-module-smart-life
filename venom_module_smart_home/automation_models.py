@@ -143,6 +143,7 @@ class RunRecord(AutomationModel):
     deadline: AwareDatetime | None = None
     original_level: Level | None = None
     restore_level_requested: bool = False
+    restore_interrupted: bool | None = None
     boost_level: Level | None = None
     confirmed: bool | None = None
     restored: bool | None = None

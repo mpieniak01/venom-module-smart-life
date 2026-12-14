@@ -27,6 +27,7 @@ class PurifierAutomationConfig(BaseModel):
     favorite_level: NumberId | None = None
     lan: XiaomiLanConfig | None = None
     allow_supervised: bool = False
+    allow_venom_timer: bool = False
 
 
 def device_capabilities(device: home.DeviceConfig) -> list[str]:
@@ -51,6 +52,11 @@ def can_supervise(device: home.DeviceConfig) -> bool:
 def supervision_allowed(device: home.DeviceConfig) -> bool:
     options = device.purifier.automation if device.purifier else None
     return can_supervise(device) and bool(options and options.allow_supervised)
+
+
+def venom_timer_allowed(device: home.DeviceConfig) -> bool:
+    options = device.purifier.automation if device.purifier else None
+    return can_supervise(device) and bool(options and options.allow_venom_timer)
 
 
 def _timestamp(value: str | None) -> datetime | None:

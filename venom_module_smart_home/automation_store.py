@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -128,8 +128,9 @@ def automation_leader(
 class AutomationStore:
     """Store editable rules and reserve each trigger before a device write."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, on_run_change: Callable[[], None] | None = None) -> None:
         self.path = path
+        self._on_run_change = on_run_change
 
     @contextmanager
     def _open(
@@ -216,7 +217,10 @@ class AutomationStore:
                 self._raise_revision_error(conn, rule_id)
 
     async def reserve(self, run: RunRecord) -> bool:
-        return await asyncio.to_thread(self._reserve, run)
+        reserved = await asyncio.to_thread(self._reserve, run)
+        if reserved and self._on_run_change is not None:
+            self._on_run_change()
+        return reserved
 
     def _reserve(self, run: RunRecord) -> bool:
         if run.status != "pending":
@@ -240,6 +244,8 @@ class AutomationStore:
 
     async def save(self, run: RunRecord) -> None:
         await asyncio.to_thread(self._save, run)
+        if self._on_run_change is not None:
+            self._on_run_change()
 
     def _save(self, run: RunRecord) -> None:
         active = run.status in ACTIVE_STATUSES
@@ -277,6 +283,27 @@ class AutomationStore:
         with self._open() as conn:
             rows = conn.execute(
                 "SELECT record FROM automation_runs WHERE active = 1 ORDER BY started_at, id"
+            ).fetchall()
+        return [RunRecord.model_validate_json(payload) for (payload,) in rows]
+
+    def current_runs(self) -> list[RunRecord]:
+        """Prefer an in-flight execution, otherwise show the current revision's latest run."""
+        with self._open() as conn:
+            rows = conn.execute(
+                """
+                SELECT run.record
+                FROM automation_rules AS rule
+                JOIN automation_runs AS run ON run.id = (
+                    SELECT candidate.id
+                    FROM automation_runs AS candidate
+                    WHERE candidate.rule_id = rule.id
+                      AND (candidate.active = 1 OR candidate.revision = rule.revision)
+                    ORDER BY candidate.active DESC, candidate.started_at DESC, candidate.id DESC
+                    LIMIT 1
+                )
+                WHERE rule.deleted = 0
+                ORDER BY rule.position
+                """
             ).fetchall()
         return [RunRecord.model_validate_json(payload) for (payload,) in rows]
 

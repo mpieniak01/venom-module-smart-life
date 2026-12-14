@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING
 from fastapi import HTTPException
 
 from ..automation_engine import AutomationEngine
-from ..automation_models import AutomationRule, PurifierBoost, RpmFall
+from ..automation_models import AutomationRule, PurifierBoost, RpmFall, RunRecord
 from ..automation_store import AutomationStore, StoredRule, automation_leader
 from .automation_gateway import (
     DeviceGateway,
     can_supervise,
     device_capabilities,
     supervision_allowed,
+    venom_timer_allowed,
 )
 
 if TYPE_CHECKING:
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _SCAN_SECONDS = 2
+_RECOVERY_SECONDS = 10
 _SUPERVISION_DURATION = timedelta(minutes=5)
 
 
@@ -64,6 +66,23 @@ class AutomationRuntime:
         self.engine: AutomationEngine | None = None
         self._leases: dict[str, tuple[int, datetime]] = {}
         self._supervision_lock = asyncio.Lock()
+        self._run_listeners: set[asyncio.Event] = set()
+
+    @contextmanager
+    def run_updates(self) -> Iterator[asyncio.Event]:
+        changed = asyncio.Event()
+        self._run_listeners.add(changed)
+        try:
+            yield changed
+        finally:
+            self._run_listeners.remove(changed)
+
+    def execution_store(self, path: Path) -> AutomationStore:
+        return AutomationStore(path, on_run_change=self._notify_run_change)
+
+    def _notify_run_change(self) -> None:
+        for changed in self._run_listeners:
+            changed.set()
 
     def supervision_expires(self, rule: AutomationRule) -> datetime | None:
         lease = self._leases.get(rule.id)
@@ -112,10 +131,13 @@ class AutomationRuntime:
         if not isinstance(rule.action, PurifierBoost):
             return current.enabled
         target = gateway.devices.get(rule.action.device_id)
+        if target is None:
+            return False
+        if current.enabled:
+            return venom_timer_allowed(target)
         until = self.supervision_expires(current)
         return (
-            target is not None
-            and supervision_allowed(target)
+            supervision_allowed(target)
             and until is not None
             and until - datetime.now(timezone.utc) > timedelta(seconds=rule.action.duration_seconds)
         )
@@ -124,10 +146,11 @@ class AutomationRuntime:
         if not isinstance(rule.action, PurifierBoost):
             return rule.enabled
         target = gateway.devices.get(rule.action.device_id)
-        return (
-            target is not None and supervision_allowed(target)
-            and self.supervision_expires(rule) is not None
-        )
+        if target is None:
+            return False
+        if rule.enabled:
+            return venom_timer_allowed(target)
+        return supervision_allowed(target) and self.supervision_expires(rule) is not None
 
     async def _poll(self, store: AutomationStore, gateway: DeviceGateway) -> None:
         from . import smart_home as home
@@ -135,49 +158,80 @@ class AutomationRuntime:
         async def allowed(rule: AutomationRule) -> bool:
             return await self._allowed(store, rule)
 
+        def resume_timer(run: RunRecord) -> bool:
+            row = store.get(run.rule_id)
+            if row is None or row.revision != run.revision:
+                return False
+            rule = rule_model(row)
+            target = gateway.devices.get(run.device_id or "")
+            return rule.enabled and target is not None and venom_timer_allowed(target)
+
         engine = AutomationEngine(
             store, gateway, allow_start=allowed, device_guard=lambda _: command_guard(store.path),
+            resume_timer=resume_timer,
         )
         self.engine = engine
         previous: dict[str, int] = {}
-        recovery_due = 0.0
+        loop = asyncio.get_running_loop()
+        scan_due = recovery_due = loop.time()
         try:
             while True:
+                engine.action_finished.clear()
+                wake_at = loop.time() + _SCAN_SECONDS
                 try:
-                    config = home.load_device_config()
-                    gateway.devices = DeviceGateway(config).devices
-                    if asyncio.get_running_loop().time() >= recovery_due:
-                        await engine.recover()
-                        recovery_due = asyncio.get_running_loop().time() + 10
-                    rules = [rule_model(row) for row in store.list()]
-                    active = {rule.id: rule for rule in rules if self._active(rule, gateway)}
-                    for key, revision in previous.items():
-                        if key not in active or active[key].revision != revision:
-                            if self._leases.get(key, (0, None))[0] == revision:
-                                self._leases.pop(key, None)
-                            await engine.stop_rule(key)
-                    previous = {key: rule.revision for key, rule in active.items()}
-                    sources = {
-                        (rule.trigger.device_id, trigger_capability(rule))
-                        for rule in active.values()
-                    }
-                    samples = await asyncio.gather(*(gateway.sample(*source) for source in sources))
-                    by_source = {
-                        (sample.device_id, sample.capability): sample for sample in samples
-                    }
-                    for rule in active.values():
-                        source = (rule.trigger.device_id, trigger_capability(rule))
-                        effective = rule.model_copy(update={"enabled": True})
-                        await engine.observe(effective, by_source[source])
+                    scanning = loop.time() >= scan_due
+                    if scanning:
+                        gateway.devices = DeviceGateway(home.load_device_config()).devices
+                    retry_interrupted = loop.time() >= recovery_due
+                    deadline = await engine.recover(retry_interrupted=retry_interrupted)
+                    if retry_interrupted:
+                        recovery_due = loop.time() + _RECOVERY_SECONDS
+                    if scanning:
+                        await self._sample_rules(store, gateway, engine, previous)
+                        scan_due = loop.time() + _SCAN_SECONDS
+                    wake_at = min(scan_due, recovery_due)
+                    if deadline is not None:
+                        delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+                        wake_at = min(wake_at, loop.time() + delay)
                 except (HTTPException, OSError, sqlite3.Error, ValueError):
                     engine.reset_observations()
-                await asyncio.sleep(_SCAN_SECONDS)
+                try:
+                    async with asyncio.timeout_at(wake_at):
+                        await engine.action_finished.wait()
+                except TimeoutError:
+                    pass
         finally:
             self._leases.clear()
             try:
                 await engine.aclose()
             finally:
                 self.engine = None
+
+    async def _sample_rules(
+        self, store: AutomationStore, gateway: DeviceGateway,
+        engine: AutomationEngine, previous: dict[str, int],
+    ) -> None:
+        rules = [rule_model(row) for row in store.list()]
+        active = {rule.id: rule for rule in rules if self._active(rule, gateway)}
+        for key, revision in previous.items():
+            if key not in active or active[key].revision != revision:
+                if self._leases.get(key, (0, None))[0] == revision:
+                    self._leases.pop(key, None)
+                await engine.stop_rule(key)
+        previous.clear()
+        previous.update((key, rule.revision) for key, rule in active.items())
+        sources = {
+            (rule.trigger.device_id, trigger_capability(rule))
+            for rule in active.values()
+        }
+        samples = await asyncio.gather(*(gateway.sample(*source) for source in sources))
+        by_source = {
+            (sample.device_id, sample.capability): sample for sample in samples
+        }
+        for rule in active.values():
+            source = (rule.trigger.device_id, trigger_capability(rule))
+            effective = rule.model_copy(update={"enabled": True})
+            await engine.observe(effective, by_source[source])
 
     async def run(self) -> None:
         from . import smart_home as home
@@ -189,7 +243,7 @@ class AutomationRuntime:
                 path = database_path()
                 with automation_leader(path) as leader:
                     if leader:
-                        store = AutomationStore(path)
+                        store = self.execution_store(path)
                         store.initialize()
                         await self._poll(store, DeviceGateway(config))
             except HTTPException:
@@ -214,7 +268,7 @@ async def manual_device_control(
     engine = runtime.engine
     if engine is None:
         path = database_path()
-        store = AutomationStore(path)
+        store = runtime.execution_store(path)
         if store.has_schema():
             engine = AutomationEngine(
                 store, DeviceGateway(home.load_device_config()),

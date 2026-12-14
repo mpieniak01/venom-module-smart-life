@@ -12,8 +12,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from venom_core.api import transport_access
 
-from venom_module_smart_home.api import automation_gateway, automation_runtime, smart_home
-from venom_module_smart_home.automation_models import Observation, PurifierState
+from venom_module_smart_home.api import (
+    automation_gateway,
+    automation_runtime,
+    automations,
+    smart_home,
+)
+from venom_module_smart_home.automation_models import Observation, PurifierState, RunRecord
+from venom_module_smart_home.automation_store import AutomationStore
 from venom_module_smart_home.conversation import create_provider
 
 LIGHT = "light.lampka"
@@ -954,7 +960,7 @@ def test_youtube_link_parser_accepts_only_video_links(link, video):
 AUTOMATIONS = "/api/v1/smart-home/automations"
 
 
-def _automation_config(*, xiaomi: bool = False):
+def _automation_config(*, xiaomi: bool = False, timer: bool = False):
     path = smart_home.CONFIG_DIR / "smart-home.json"
     config = json.loads(path.read_text())
     config["scenes"] = {"_desk": {"name": "Biurko", "lights": {LIGHT: {"state": "on"}}}}
@@ -962,7 +968,7 @@ def _automation_config(*, xiaomi: bool = False):
     purifier["automation"] = {"rpm": "sensor.purifier_rpm", "favorite_level": "number.level"}
     if xiaomi:
         purifier["automation"].update(
-            allow_supervised=True,
+            allow_supervised=True, allow_venom_timer=timer,
             lan={"host": "192.168.10.20", "xiaomi_id": 41, "token_file": "purifier.token"},
         )
     path.write_text(json.dumps(config))
@@ -1068,6 +1074,35 @@ def test_purifier_uses_lan_for_supervision_and_handles_stale_ha(smart_home_clien
     assert home["commands"] == []
 
 
+def test_venom_timer_can_be_enabled_with_verified_lan(smart_home_client, monkeypatch):
+    client, _ = smart_home_client
+    _automation_config(xiaomi=True, timer=True)
+    rule = client.post(AUTOMATIONS, headers=ORIGIN, json=_rule(purifier=True)).json()
+    url = f"{AUTOMATIONS}/test-rule"
+    candidate = {**rule, "enabled": True}
+    devices = client.get(f"{AUTOMATIONS}/capabilities").json()["devices"]
+    purifier = next(device for device in devices if device["id"] == "switch.purifier")
+    assert purifier["boost_venom_timer"] and not purifier["boost_guaranteed"]
+
+    async def offline(config, directory):
+        raise automation_gateway.LanUnavailable("offline")
+
+    monkeypatch.setattr(automation_gateway, "read_xiaomi", offline)
+    rejected = client.put(url, headers=ORIGIN, json=candidate)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == "purifier_lan_unavailable"
+    assert client.get(AUTOMATIONS).json() == [rule]
+
+    async def online(config, directory):
+        return PurifierState(power=True, mode="auto", level=5, rpm=400)
+
+    monkeypatch.setattr(automation_gateway, "read_xiaomi", online)
+    accepted = client.put(url, headers=ORIGIN, json=candidate)
+    assert accepted.status_code == 200
+    assert accepted.json()["enabled"]
+    assert accepted.json()["revision"] == 2
+
+
 def test_purifier_automation_writes_to_the_configured_ha_entities(smart_home_client):
     _, home = smart_home_client
     _automation_config(xiaomi=True)
@@ -1120,3 +1155,143 @@ def test_backend_executes_scene_with_no_browser_request(smart_home_client, monke
         ("/api/services/scene/apply", {"entities": {LIGHT: {"state": "on"}}}),
     ]
     assert client.get(f"{url}/runs").json()[0]["source"] == "fixture"
+
+
+def test_shared_scheduler_wakes_at_saved_deadline_before_scan(smart_home_client, monkeypatch):
+    client, _ = smart_home_client
+    _automation_config(xiaomi=True, timer=True)
+    state = PurifierState(power=True, mode="auto", level=5, rpm=400)
+    samples = []
+
+    async def read_lan(*_):
+        return state
+
+    async def set_mode(_, device_id, mode):
+        nonlocal state
+        state = state.model_copy(update={"mode": mode})
+
+    async def set_level(_, device_id, level):
+        nonlocal state
+        state = state.model_copy(update={"level": level})
+
+    original_sample = automation_gateway.DeviceGateway.sample
+
+    async def sample(self, device_id, capability):
+        samples.append(device_id)
+        return await original_sample(self, device_id, capability)
+
+    monkeypatch.setattr(automation_gateway, "read_xiaomi", read_lan)
+    monkeypatch.setattr(automation_gateway.DeviceGateway, "sample", sample)
+    monkeypatch.setattr(automation_gateway.DeviceGateway, "set_purifier_mode", set_mode)
+    monkeypatch.setattr(automation_gateway.DeviceGateway, "set_purifier_level", set_level)
+    monkeypatch.setattr(automation_runtime, "_SCAN_SECONDS", 20)
+    rule = client.post(AUTOMATIONS, headers=ORIGIN, json=_rule(purifier=True)).json()
+    response = client.put(
+        f"{AUTOMATIONS}/{rule['id']}", headers=ORIGIN, json={**rule, "enabled": True},
+    )
+    assert response.status_code == 200
+    rule = response.json()
+
+    async def check():
+        nonlocal state
+        store = AutomationStore(automation_runtime.database_path())
+        state = state.model_copy(update={"mode": "manual", "level": 14})
+        now = datetime.now(timezone.utc)
+        record = RunRecord(
+            id="persisted-timer", rule_id=rule["id"], revision=rule["revision"],
+            trigger_key="prior", device_id=rule["action"]["device_id"], started_at=now,
+            updated_at=now, original_level=5, boost_level=14, reason="rpm_fell",
+        )
+        assert await store.reserve(record)
+        deadline = now + timedelta(milliseconds=250)
+        await store.save(record.model_copy(update={
+            "status": "boosting", "deadline": deadline, "confirmed_at": now, "confirmed": True,
+        }))
+        runner = automation_runtime.AutomationRuntime()
+        task = asyncio.create_task(runner.run())
+        try:
+            async with asyncio.timeout(3):
+                while not store.list_runs(rule_id=rule["id"])[0].restored:
+                    await asyncio.sleep(0.01)
+            result = store.list_runs(rule_id=rule["id"])[0]
+            assert result.status == "succeeded"
+            assert result.updated_at >= deadline
+            assert state.mode == "auto" and state.level == 5
+            assert samples == [record.device_id]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run(check())
+
+
+def test_execution_stream_reads_saved_deadline_and_pushes_committed_states(smart_home_client):
+    client, _ = smart_home_client
+    _automation_config()
+    created = client.post(AUTOMATIONS, headers=ORIGIN, json=_rule(purifier=True))
+    assert created.status_code == 201
+    rule = created.json()
+
+    async def check():
+        store = automation_runtime.runtime.execution_store(automation_runtime.database_path())
+        response = await automations.stream_executions()
+        assert response.media_type == "text/event-stream"
+        now = datetime.now(timezone.utc)
+        record = RunRecord(
+            id="run-timer", rule_id=rule["id"], revision=rule["revision"], trigger_key="cycle-1",
+            started_at=now, updated_at=now, reason="rpm_fell",
+        )
+
+        async def next_snapshot(events):
+            async with asyncio.timeout(2):
+                frame = await anext(events)
+            assert frame.startswith("data: ") and frame.endswith("\n\n")
+            return automations.ExecutionSnapshot.model_validate_json(frame[6:])
+
+        events = response.body_iterator
+        try:
+            assert (await next_snapshot(events)).runs == []
+            push = asyncio.create_task(next_snapshot(events))
+            done, _ = await asyncio.wait([push], timeout=0.025)
+            assert not done
+            assert await store.reserve(record)
+            assert (await push).runs[0].status == "pending"
+
+            provisional = now + timedelta(seconds=30)
+            await store.save(record.model_copy(update={
+                "status": "applying", "deadline": provisional,
+            }))
+            assert (await next_snapshot(events)).runs[0].deadline is None
+
+            deadline = now + timedelta(seconds=60)
+            boosting = record.model_copy(update={
+                "status": "boosting", "deadline": deadline, "confirmed": True,
+            })
+            await store.save(boosting)
+            snapshot = await next_snapshot(events)
+            assert snapshot.server_time >= now
+            assert snapshot.runs[0].deadline == deadline
+
+            reconnect = automations.execution_events()
+            try:
+                assert (await next_snapshot(reconnect)).runs == snapshot.runs
+            finally:
+                await reconnect.aclose()
+
+            await store.save(boosting.model_copy(update={
+                "status": "restoring", "error": "restore_unavailable",
+            }))
+            restoring = (await next_snapshot(events)).runs[0]
+            assert restoring.status == "restoring" and restoring.confirmation_delayed
+            assert restoring.deadline == deadline
+
+            await store.save(boosting.model_copy(update={"status": "succeeded", "restored": True}))
+            completed = (await next_snapshot(events)).runs[0]
+            assert completed.status == "succeeded" and completed.restored is True
+        finally:
+            await events.aclose()
+
+        store.update(rule["id"], rule["revision"], {})
+        assert store.current_runs() == []
+
+    run(check())

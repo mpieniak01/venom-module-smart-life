@@ -14,6 +14,7 @@ from venom_module_smart_home.automation_models import (
     RuleMemory,
     RunRecord,
 )
+from venom_module_smart_home.automation_store import AutomationStore
 
 START = datetime(2026, 12, 14, 14, tzinfo=timezone.utc)
 
@@ -118,15 +119,8 @@ class FakeStore:
 class Clock:
     def __init__(self):
         self.now = START
-        self.scheduled = asyncio.Event()
-        self.release = asyncio.Event()
-        self.delay = None
 
     async def sleep(self, seconds):
-        self.delay = seconds
-        if seconds > 1:
-            self.scheduled.set()
-            await self.release.wait()
         self.now += timedelta(seconds=seconds)
 
 
@@ -180,6 +174,22 @@ async def run_finished(engine):
         await asyncio.wait_for(asyncio.gather(*tasks), 2)
 
 
+@pytest.mark.parametrize("power, mode", [(True, "manual"), (True, "sleep"), (False, "auto")])
+def test_boost_requires_power_and_auto_even_after_a_confirmed_trigger(power, mode):
+    async def check():
+        store, gateway, clock = FakeStore(), Gateway(), Clock()
+        engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
+        decisions = await feed_cycle(engine, clock)
+        assert any(decision.triggered for decision in decisions)
+        gateway.state = PurifierState(power=power, mode=mode, level=5)
+        await run_finished(engine)
+        run, = store.runs.values()
+        assert (run.status, run.error) == ("cancelled", "purifier_not_in_auto")
+        assert not gateway.writes
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("auto_switch", [True, False])
 def test_one_confirmed_minute_then_favorite_and_auto_are_restored(auto_switch):
     async def check():
@@ -187,29 +197,31 @@ def test_one_confirmed_minute_then_favorite_and_auto_are_restored(auto_switch):
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         decisions = await feed_cycle(engine, clock)
         assert [d.reason for d in decisions].count("rpm_fell") == 1
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
-        assert clock.delay == 60
+        await run_finished(engine)
         run = next(iter(store.runs.values()))
         assert run.status == "boosting"
         assert run.confirmed
         assert run.deadline - run.confirmed_at == timedelta(seconds=60)
-        clock.release.set()
-        await run_finished(engine)
+        assert await engine.recover() == run.deadline
+        clock.now = run.deadline - timedelta(milliseconds=1)
+        assert await engine.recover() == run.deadline
+        assert gateway.state.mode == "manual"
+        clock.now = run.deadline
+        assert await engine.recover() is None
         assert gateway.writes == (
             [("level", 14)]
             + ([] if auto_switch else [("mode", "manual")])
-            + [("level", 5), ("mode", "auto")]
+            + [("mode", "auto"), ("level", 5)]
+            + ([("mode", "auto")] if auto_switch else [])
         )
         run = store.runs[run.id]
         assert run.status == "succeeded"
         assert run.restored
         assert gateway.state.mode == "auto"
-        clock.scheduled.clear()
-        clock.release.clear()
         assert sum(d.triggered for d in await feed_cycle(engine, clock, start=80)) == 1
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
-        clock.release.set()
         await run_finished(engine)
+        clock.now = await engine.recover()
+        await engine.recover()
         assert sum(run.status == "succeeded" for run in store.runs.values()) == 2
 
     asyncio.run(check())
@@ -221,7 +233,7 @@ def test_manual_override_does_not_send_delayed_restore(physical):
         store, gateway, clock = FakeStore(), Gateway(), Clock()
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         await feed_cycle(engine, clock)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(engine)
         if physical:
             gateway.state = PurifierState(power=True, mode="sleep", level=10)
             sample = rpm_sample(10, 300, mode="sleep", favorite_level=10)
@@ -280,9 +292,128 @@ def test_startup_recovery_releases_only_observed_boost_and_does_not_replay():
         gateway.read_offline = False
         await engine.recover()
         await engine.recover()
-        assert gateway.writes == [("level", 5), ("mode", "auto")]
+        assert gateway.writes == [("mode", "auto"), ("level", 5), ("mode", "auto")]
         assert store.runs["abandoned"].status == "cancelled"
         assert store.runs["abandoned"].restored
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("seconds_left", [40, -5])
+def test_restart_resumes_persisted_deadline_and_retries_after_reconnect(tmp_path, seconds_left):
+    async def check():
+        path = tmp_path / "home.sqlite3"
+        disk = AutomationStore(path)
+        disk.initialize()
+        gateway, clock = Gateway(auto_switch=False), Clock()
+        clock.now = START + timedelta(seconds=60 - seconds_left)
+        gateway.state = PurifierState(power=True, mode="manual", level=14)
+        run = RunRecord(
+            id="persisted", rule_id="extra_air", revision=1, trigger_key="prior",
+            device_id="purifier", started_at=START, updated_at=START,
+            original_level=5, boost_level=14, reason="rpm_fell",
+        )
+        assert await disk.reserve(run)
+        await disk.save(run.model_copy(update={
+            "status": "boosting", "confirmed": True, "confirmed_at": START,
+            "deadline": START + timedelta(seconds=60),
+        }))
+        reopened = AutomationStore(path)
+        engine = AutomationEngine(
+            reopened, gateway, now=lambda: clock.now, sleep=clock.sleep,
+            resume_timer=lambda _: True,
+        )
+        gateway.read_offline = True
+        next_deadline = await engine.recover()
+        if seconds_left > 0:
+            assert (next_deadline - clock.now).total_seconds() == seconds_left
+            assert reopened.list_runs()[0].status == "boosting"
+            assert gateway.writes == []
+            clock.now = next_deadline
+            await engine.recover(retry_interrupted=False)
+        pending = reopened.list_runs()[0]
+        assert pending.status == "restoring"
+        assert pending.deadline == START + timedelta(seconds=60)
+        assert gateway.writes == []
+        gateway.read_offline = False
+        assert await engine.recover(retry_interrupted=False) is None
+        assert reopened.list_runs()[0].status == "restoring"
+        await engine.recover()
+        await engine.recover()
+        restored = reopened.list_runs()[0]
+        assert restored.status == "succeeded"
+        assert restored.restored
+        assert gateway.writes == [("mode", "auto"), ("level", 5)]
+        assert gateway.state.mode == "auto"
+
+    asyncio.run(check())
+
+
+def test_shared_recovery_returns_the_next_deadline_without_creating_timer_tasks():
+    class TwoPurifiers(Gateway):
+        def __init__(self):
+            super().__init__()
+            self.states = {
+                device: PurifierState(power=True, mode="manual", level=14)
+                for device in ("first", "second")
+            }
+
+        async def read_purifier(self, device_id):
+            return self.states[device_id]
+
+        async def set_purifier_mode(self, device_id, mode):
+            self.states[device_id] = self.states[device_id].model_copy(update={"mode": mode})
+
+        async def set_purifier_level(self, device_id, level):
+            self.states[device_id] = self.states[device_id].model_copy(update={"level": level})
+
+    async def check():
+        store, gateway, clock = FakeStore(), TwoPurifiers(), Clock()
+        engine = AutomationEngine(
+            store, gateway, now=lambda: clock.now, resume_timer=lambda _: True,
+        )
+        for device, duration in (("second", 60), ("first", 30)):
+            await store.reserve(RunRecord(
+                id=device, rule_id=device, revision=1, trigger_key="prior", device_id=device,
+                status="boosting", started_at=START, updated_at=START, confirmed_at=START,
+                original_level=5, boost_level=14, reason="rpm_fell",
+                deadline=START + timedelta(seconds=duration),
+            ))
+        current_tasks = asyncio.all_tasks()
+        assert await engine.recover() == START + timedelta(seconds=30)
+        assert asyncio.all_tasks() == current_tasks
+        clock.now = START + timedelta(seconds=30)
+        assert await engine.recover(retry_interrupted=False) == START + timedelta(seconds=60)
+        assert gateway.states["first"].mode == "auto"
+        assert gateway.states["second"].mode == "manual"
+        clock.now = START + timedelta(seconds=60)
+        assert await engine.recover(retry_interrupted=False) is None
+        assert gateway.states["second"].mode == "auto"
+        assert all(run.restored for run in store.runs.values())
+        assert asyncio.all_tasks() == current_tasks
+
+    asyncio.run(check())
+
+
+def test_timer_restores_auto_even_if_favorite_level_write_fails():
+    class LevelUnavailable(Gateway):
+        async def set_purifier_level(self, device_id, level):
+            if level == 5:
+                raise TimeoutError
+            await super().set_purifier_level(device_id, level)
+
+    async def check():
+        store, gateway, clock = FakeStore(), LevelUnavailable(), Clock()
+        engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
+        await feed_cycle(engine, clock)
+        await run_finished(engine)
+        clock.now = await engine.recover()
+        await engine.recover()
+        run, = store.runs.values()
+        assert gateway.state.mode == "auto"
+        assert gateway.state.level == 14
+        assert run.status == "restoring"
+        assert run.error == "restore_level_unconfirmed"
 
     asyncio.run(check())
 
@@ -321,7 +452,7 @@ def test_manual_control_serializes_rule_observations_until_command_returns():
         store, gateway, clock = FakeStore(), Gateway(), Clock()
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         await feed_cycle(engine, clock)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(engine)
         async with engine.manual_control("purifier"):
             sample = rpm_sample(12, 550, favorite_level=10)
             clock.now = sample.observed_at
@@ -347,12 +478,11 @@ def test_ambiguous_boost_write_is_confirmed_by_read_without_duplicate_command():
         store, gateway, clock = FakeStore(), AmbiguousGateway(), Clock()
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         await feed_cycle(engine, clock)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
-        assert clock.delay == 60
-        assert gateway.writes == [("level", 14)]
-        clock.release.set()
         await run_finished(engine)
-        assert gateway.writes == [("level", 14), ("level", 5), ("mode", "auto")]
+        assert gateway.writes == [("level", 14)]
+        clock.now = await engine.recover()
+        await engine.recover()
+        assert gateway.writes == [("level", 14), ("mode", "auto"), ("level", 5), ("mode", "auto")]
 
     asyncio.run(check())
 
@@ -382,21 +512,22 @@ def test_stop_rule_releases_only_an_owned_boost(physical_override):
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         rule = rpm_rule()
         await feed_cycle(engine, clock, rule=rule)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(engine)
         if physical_override:
             gateway.state = PurifierState(power=True, mode="manual", level=10)
         await engine.stop_rule(rule.id)
 
         run, = store.runs.values()
         assert run.status == "cancelled"
-        assert not clock.release.is_set()
         if physical_override:
             assert run.error == "manual_state_changed"
             assert gateway.writes == [("level", 14)]
             assert gateway.state.level == 10
         else:
             assert run.restored
-            assert gateway.writes == [("level", 14), ("level", 5), ("mode", "auto")]
+            assert gateway.writes == [
+                ("level", 14), ("mode", "auto"), ("level", 5), ("mode", "auto"),
+            ]
         await engine.aclose()
 
     asyncio.run(check())
@@ -426,7 +557,7 @@ def test_failed_release_is_persisted_and_recovered_without_restarting_boost(oper
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         rule = rpm_rule()
         await feed_cycle(engine, clock, rule=rule)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(engine)
         gateway.read_offline = True
         if operation == "stop":
             await engine.stop_rule(rule.id)
@@ -448,7 +579,7 @@ def test_failed_release_is_persisted_and_recovered_without_restarting_boost(oper
         await restarted.recover()
         await restarted.recover()
         assert store.runs[run.id].restored
-        assert gateway.writes == [("level", 14), ("level", 5), ("mode", "auto")]
+        assert gateway.writes == [("level", 14), ("mode", "auto"), ("level", 5), ("mode", "auto")]
 
     asyncio.run(check())
 
@@ -458,7 +589,7 @@ def test_unconfirmed_manual_command_preserves_new_observed_settings():
         store, gateway, clock = FakeStore(), Gateway(), Clock()
         engine = AutomationEngine(store, gateway, now=lambda: clock.now, sleep=clock.sleep)
         await feed_cycle(engine, clock)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(engine)
         async with engine.manual_control("purifier") as confirm_manual:
             await gateway.set_purifier_level("purifier", 10)
             confirm_manual(False)
@@ -526,7 +657,7 @@ def test_device_guard_preserves_manual_takeover_in_another_engine():
 
         leader = new_engine()
         await feed_cycle(leader, clock)
-        await asyncio.wait_for(clock.scheduled.wait(), 2)
+        await run_finished(leader)
 
         observer = new_engine()
         sample = rpm_sample(10, 700, mode="manual", favorite_level=14)
@@ -536,14 +667,16 @@ def test_device_guard_preserves_manual_takeover_in_another_engine():
         assert gateway.writes == [("level", 14)]
 
         follower = new_engine()
+        clock.now = await leader.recover()
         async with follower.manual_control("purifier") as confirm_manual:
-            clock.release.set()
+            recovery = asyncio.create_task(leader.recover())
             await asyncio.sleep(0)
+            assert not recovery.done()
             assert gateway.writes == [("level", 14)]
             await gateway.set_purifier_level("purifier", 10)
             confirm_manual(True)
 
-        await run_finished(leader)
+        assert await recovery is None
         await follower.aclose()
         await leader.aclose()
         run, = store.runs.values()

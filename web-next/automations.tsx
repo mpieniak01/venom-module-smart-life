@@ -23,13 +23,19 @@ type Rule = {
   action: { type: "scene"; scene_id: string } |
     { type: "purifier_boost"; device_id: string; level: number; duration_seconds: number };
 };
-type Device = { id: string; name: string; capabilities: string[]; boost_guaranteed: boolean; boost_supervised?: boolean };
+type Device = { id: string; name: string; capabilities: string[]; boost_guaranteed: boolean; boost_venom_timer?: boolean; boost_supervised?: boolean };
 type Capabilities = { devices: Device[]; scenes: { id: string; name: string }[] };
 type EditorSelection = { rule?: Rule; purifier?: Device };
 type Run = {
   id: string; status: string; started_at: string; updated_at: string; deadline?: string | null;
   reason: string; error?: string | null; confirmed?: boolean | null;
 };
+type ExecutionState = {
+  rule_id: string; status: string; deadline: string | null;
+  restored: boolean | null; confirmation_delayed: boolean;
+};
+type ExecutionSnapshot = { server_time: string; runs: ExecutionState[] };
+type ExecutionFeed = { offset: number; runs: ExecutionState[] };
 type Decision = { triggered: boolean; reason: string; observed_at?: string | null };
 type Simulation = { decision: Decision };
 type ValueKind = "text" | "number" | "boolean";
@@ -43,8 +49,9 @@ const messages = {
     configure: "Ustaw dodatkowe oczyszczanie", noRule: "Brak skonfigurowanej reguły.",
     noRpm: "Do konfiguracji tej reguły urządzenie musi udostępniać odczyt obrotów.",
     ruleSwitch: "Automatyzacja", extraTime: "Dodatkowy czas pracy", seconds: "s", rpmUnit: "obr./min",
-    autoFall: "W trybie Auto, po przejściu z wysokich na niskie obroty.",
+    autoFall: "Start tylko wtedy, gdy oczyszczacz jest włączony, pracuje w trybie Auto i jego obroty spadną z wysokich na niskie.",
     afterBoost: "Po dodatkowej pracy urządzenie wraca do trybu Auto.",
+    venomTimer: "Venom przywraca tryb Auto po upływie ustawionego czasu. W razie przerwy ponawia próbę po odzyskaniu połączenia.",
     supervisedState: "Próba nadzorowana", durationForTest: "Próba nadzorowana wymaga czasu pracy poniżej 300 s.",
     device: "Urządzenie", capability: "Odczyt", choose: "Wybierz", value: "Wartość docelowa",
     previous: "Poprzednia wartość (opcjonalna)", valueType: "Typ wartości", previousType: "Typ poprzedniej wartości", text: "Tekst",
@@ -65,6 +72,12 @@ const messages = {
     triggered: "Warunek spełniony", notTriggered: "Warunek niespełniony",
     confirmed: "Potwierdzone", unconfirmed: "Brak potwierdzenia", until: "Termin zakończenia",
     pending: "Oczekuje", applying: "Uruchamianie", boosting: "Dodatkowe oczyszczanie",
+    execution: "Stan wykonania", waiting: "Czeka na warunek", inactive: "Wstrzymana",
+    executionUnavailable: "Brak bieżących danych z Venoma",
+    autoCountdown: "Powrót do Auto za", autoDeadline: "Zapisany termin powrotu do Auto",
+    awaitingAuto: "Oczekuje na potwierdzenie powrotu do Auto", restoringAuto: "Przywracanie trybu Auto",
+    retryingAuto: "Venom ponawia przywracanie trybu Auto", autoConfirmed: "Powrót do Auto potwierdzony",
+    lastExecution: "Ostatnie wykonanie",
     restoring: "Przywracanie ustawień", succeeded: "Zakończone", cancelled: "Anulowane", failedRun: "Błąd",
   },
   en: {
@@ -75,8 +88,9 @@ const messages = {
     configure: "Set up extra purification", noRule: "No rule configured.",
     noRpm: "This rule needs an RPM reading from the device.",
     ruleSwitch: "Automation", extraTime: "Extra run time", seconds: "s", rpmUnit: "RPM",
-    autoFall: "In Auto mode, after the fan slows from high to low speed.",
+    autoFall: "Starts only when the purifier is on and running in Auto mode and the fan slows from high to low speed.",
     afterBoost: "The purifier returns to Auto mode after the extra run.",
+    venomTimer: "Venom restores Auto when the timer ends. If the connection drops, Venom retries once it reconnects.",
     supervisedState: "Supervised trial", durationForTest: "A supervised trial requires a run time below 300 s.",
     device: "Device", capability: "Reading", choose: "Select", value: "Target value",
     previous: "Previous value (optional)", valueType: "Value type", previousType: "Previous value type", text: "Text",
@@ -97,6 +111,12 @@ const messages = {
     triggered: "Condition met", notTriggered: "Condition unmet",
     confirmed: "Confirmed", unconfirmed: "Confirmation unavailable", until: "Deadline",
     pending: "Pending", applying: "Starting", boosting: "Extra purification",
+    execution: "Run status", waiting: "Waiting for trigger", inactive: "Paused",
+    executionUnavailable: "Live status from Venom unavailable",
+    autoCountdown: "Return to Auto in", autoDeadline: "Saved deadline for return to Auto",
+    awaitingAuto: "Waiting for confirmation of return to Auto", restoringAuto: "Restoring Auto mode",
+    retryingAuto: "Venom is retrying the return to Auto", autoConfirmed: "Return to Auto confirmed",
+    lastExecution: "Last run",
     restoring: "Restoring settings", succeeded: "Completed", cancelled: "Cancelled", failedRun: "Failed",
   },
   de: {
@@ -107,8 +127,9 @@ const messages = {
     configure: "Zusätzliche Luftreinigung einrichten", noRule: "Keine Regel eingerichtet.",
     noRpm: "Diese Regel benötigt einen Drehzahlmesswert vom Gerät.",
     ruleSwitch: "Automatisierung", extraTime: "Zusätzliche Laufzeit", seconds: "s", rpmUnit: "U/min",
-    autoFall: "Im Automatikmodus, nach dem Wechsel von hoher auf niedrige Drehzahl.",
+    autoFall: "Startet nur, wenn der Luftreiniger eingeschaltet ist, im Automatikmodus läuft und die Drehzahl von hoch auf niedrig sinkt.",
     afterBoost: "Nach der zusätzlichen Laufzeit kehrt das Gerät in den Automatikmodus zurück.",
+    venomTimer: "Venom stellt den Automatikmodus nach Ablauf des Timers wieder her. Nach einer Unterbrechung versucht Venom es erneut, sobald die Verbindung wieder verfügbar ist.",
     supervisedState: "Beaufsichtigter Test", durationForTest: "Ein beaufsichtigter Test benötigt eine Laufzeit unter 300 s.",
     device: "Gerät", capability: "Messwert", choose: "Auswählen", value: "Zielwert",
     previous: "Vorheriger Wert (optional)", valueType: "Werttyp", previousType: "Vorheriger Werttyp", text: "Text",
@@ -129,6 +150,12 @@ const messages = {
     triggered: "Bedingung erfüllt", notTriggered: "Bedingung nicht erfüllt",
     confirmed: "Bestätigt", unconfirmed: "Keine Bestätigung", until: "Frist",
     pending: "Ausstehend", applying: "Wird gestartet", boosting: "Zusätzliche Luftreinigung",
+    execution: "Ausführungsstatus", waiting: "Wartet auf Auslöser", inactive: "Pausiert",
+    executionUnavailable: "Kein aktueller Status von Venom verfügbar",
+    autoCountdown: "Rückkehr zur Automatik in", autoDeadline: "Gespeicherter Zeitpunkt für die Rückkehr zur Automatik",
+    awaitingAuto: "Wartet auf Bestätigung der Rückkehr zur Automatik", restoringAuto: "Automatikmodus wird wiederhergestellt",
+    retryingAuto: "Venom versucht erneut, den Automatikmodus wiederherzustellen", autoConfirmed: "Rückkehr zur Automatik bestätigt",
+    lastExecution: "Letzte Ausführung",
     restoring: "Einstellungen werden wiederhergestellt", succeeded: "Abgeschlossen",
     cancelled: "Abgebrochen", failedRun: "Fehlgeschlagen",
   },
@@ -150,6 +177,7 @@ const reasonText: Record<string, [string, string, string]> = {
   duplicate_or_out_of_order: ["Odczyt jest powtórzony lub poza kolejnością.", "Duplicate or out-of-order reading.", "Doppelter oder falsch sortierter Messwert."],
   unavailable: ["Odczyt jest niedostępny.", "The reading is unavailable.", "Der Messwert ist nicht verfügbar."],
   purifier_not_sampling_in_auto: ["Oczyszczacz musi pracować w trybie Auto.", "The purifier must be running in Auto mode.", "Der Luftreiniger muss im Automatikmodus laufen."],
+  purifier_not_in_auto: ["Podbicie pominięto, ponieważ oczyszczacz nie pracował w trybie Auto.", "The extra run was skipped because the purifier was not running in Auto mode.", "Der Zusatzlauf wurde übersprungen, weil der Luftreiniger nicht im Automatikmodus lief."],
   waiting_for_rise: ["Oczekiwanie na wzrost obrotów.", "Waiting for RPM to rise.", "Warten auf einen Drehzahlanstieg."],
   waiting_for_band: ["Odczyt poza progiem.", "The reading is outside the threshold.", "Messwert außerhalb des Grenzbereichs."],
   confirming_high: ["Trwa potwierdzanie wysokich obrotów.", "Confirming high RPM.", "Hohe Drehzahl wird bestätigt."],
@@ -166,6 +194,10 @@ const runStatus: Record<string, keyof Copy> = {
 
 const inputClass = "h-10 w-full rounded-md border border-theme bg-theme-surface px-2 text-sm text-theme-primary";
 const cardClass = "min-w-0 space-y-3 rounded-lg border border-theme bg-theme-surface p-3 sm:p-4";
+
+function canEnableBoost(device?: Device) {
+  return Boolean(device?.boost_guaranteed || device?.boost_venom_timer);
+}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="block min-w-0 space-y-1 text-sm"><span>{label}</span>{children}</label>;
@@ -250,7 +282,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
   const rpm = initialTrigger?.type === "rpm_fall" ? initialTrigger : undefined;
   const transition = initialTrigger?.type === "state_change" ? initialTrigger : undefined;
   const originalBoost = initialAction?.type === "purifier_boost" ? initialAction : undefined;
-  const maxDuration = purifier?.boost_supervised && !purifier.boost_guaranteed ? 299 : 300;
+  const maxDuration = purifier?.boost_supervised && !canEnableBoost(purifier) ? 299 : 300;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -290,7 +322,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
     <Field label={copy.name}><input className={inputClass} name="name" defaultValue={rule?.name ?? (purifier ? copy.boost : undefined)} maxLength={100} required /></Field>
     <fieldset className="grid gap-3 sm:grid-cols-2" disabled={pending}>
       <legend className="mb-2 font-medium">{copy.trigger}</legend>
-      {purifier ? <p className="text-sm text-theme-secondary sm:col-span-2">{copy.autoFall}</p> : <>
+      {!purifier && <>
       <Field label={copy.trigger}><select className={inputClass} value={triggerType} onChange={(event) => {
         setTrigger(event.target.value as Rule["trigger"]["type"]);
         setDeviceId("");
@@ -302,6 +334,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
       </select></Field>
       </>}
       {usesRpm ? <>
+        <p className="text-sm text-theme-secondary sm:col-span-2">{copy.autoFall}</p>
         <NumberField label={copy.high} name="high" min={1} max={20000} value={rpm?.high} />
         <NumberField label={copy.low} name="low" min={0} max={20000} value={rpm?.low} />
         <NumberField label={copy.stable} name="stable" min={0} max={60} value={rpm?.stable_seconds ?? 5} step="any" />
@@ -332,7 +365,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
       {boost ? <>
         <NumberField label={copy.level} name="level" min={0} max={14} value={originalBoost?.level ?? 14} />
         <NumberField label={copy.duration} name="duration" min={1} max={maxDuration} value={originalBoost?.duration_seconds ?? 60} />
-        {device && !device.boost_guaranteed && <p className="text-sm text-theme-secondary sm:col-span-2">{copy.unsupported}</p>}
+        {device && !canEnableBoost(device) && <p className="text-sm text-theme-secondary sm:col-span-2">{copy.unsupported}</p>}
       </> : <Field label={copy.sceneName}><select className={inputClass} name="scene" required
         defaultValue={initialAction?.type === "scene" ? initialAction.scene_id : ""}>
         <Options choose={copy.choose} items={capabilities.scenes} />
@@ -340,7 +373,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
     </fieldset>
     {error && <p role="alert">{copy[error]}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button type="submit" disabled={pending || Boolean(rule?.enabled && boost && !device?.boost_guaranteed)}>{copy.save}</Button>
+      <Button type="submit" disabled={pending || Boolean(rule?.enabled && boost && !canEnableBoost(device))}>{copy.save}</Button>
       <Button type="button" variant="outline" disabled={pending} onClick={close}>{copy.cancel}</Button>
     </div>
   </form>;
@@ -436,6 +469,51 @@ function RunPanel({ rule, copy, language, close }: {
   </section>;
 }
 
+function RuleExecution({ feed, serverNow, rule, ready, copy, language }: {
+  feed: ExecutionFeed | null | undefined; serverNow: number; rule: Rule;
+  ready: boolean; copy: Copy; language: string;
+}) {
+  const run = feed?.runs.find(item => item.rule_id === rule.id);
+  const boosting = run?.status === "boosting";
+  const restoring = run?.status === "restoring";
+  const deadline = boosting || restoring ? run.deadline : null;
+  const seconds = boosting && deadline ? Math.max(0, Math.ceil((Date.parse(deadline) - serverNow) / 1000)) : null;
+  let phase = ready ? copy.waiting : copy.inactive;
+  let last: string | undefined;
+  if (!feed) {
+    phase = feed === null ? copy.executionUnavailable : copy.loading;
+  } else if (restoring) {
+    phase = run.confirmation_delayed ? copy.retryingAuto : copy.restoringAuto;
+  } else if (boosting && seconds === 0) {
+    phase = copy.awaitingAuto;
+  } else if (run?.status === "pending" || run?.status === "applying" || boosting) {
+    phase = copy[runStatus[run.status]];
+  } else if (run) {
+    last = run.restored ? copy.autoConfirmed : copy[runStatus[run.status]];
+  }
+
+  return <dl className="flex flex-wrap gap-x-6 gap-y-2 rounded-md border border-theme p-3 text-sm">
+    <div>
+      <dt className="text-theme-secondary">{copy.execution}</dt>
+      <dd role="status" className="font-medium">{phase}</dd>
+    </div>
+    {seconds !== null && <div>
+      <dt className="text-theme-secondary">{copy.autoCountdown}</dt>
+      <dd role="timer" aria-label={copy.autoCountdown} className="font-medium tabular-nums">{seconds} {copy.seconds}</dd>
+    </div>}
+    {deadline && <div>
+      <dt className="text-theme-secondary">{copy.autoDeadline}</dt>
+      <dd><time dateTime={deadline}>{new Date(deadline).toLocaleString(language, {
+        dateStyle: "medium", timeStyle: "medium",
+      })}</time></dd>
+    </div>}
+    {last && <div>
+      <dt className="text-theme-secondary">{copy.lastExecution}</dt>
+      <dd>{last}</dd>
+    </div>}
+  </dl>;
+}
+
 export function Automations({ language }: { language: string }) {
   const copy = automationCopy(language);
   const [rules, setRules] = useState<Rule[]>();
@@ -444,6 +522,8 @@ export function Automations({ language }: { language: string }) {
   const [inspected, setInspected] = useState<string>();
   const [deleteId, setDeleteId] = useState<string>();
   const [supervised, setSupervised] = useState<Record<string, string>>({});
+  const [executionFeed, setExecutionFeed] = useState<ExecutionFeed | null>();
+  const [clock, setClock] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Status>();
   const [refresh, setRefresh] = useState(0);
@@ -515,14 +595,40 @@ export function Automations({ language }: { language: string }) {
   }, [rules, capabilities, forgetSupervision]);
 
   useEffect(() => {
-    const expiries = Object.values(supervised);
-    if (!expiries.length) return;
-    const next = Math.min(...expiries.map(value => Date.parse(value)));
+    if (typeof EventSource === "undefined") {
+      setExecutionFeed(null);
+      return;
+    }
+    const stream = new EventSource(api + "/automations/events");
+    stream.onmessage = event => {
+      const { server_time, runs } = JSON.parse(event.data) as ExecutionSnapshot;
+      const received = Date.now();
+      setClock(received);
+      setExecutionFeed({ offset: Date.parse(server_time) - received, runs });
+    };
+    stream.onerror = () => setExecutionFeed(null);
+    return () => stream.close();
+  }, [refresh]);
+
+  useEffect(() => {
+    // One browser timeout updates every visible countdown and expires supervised tests.
+    const nextLease = Math.min(...Object.values(supervised).map(value => Date.parse(value)));
+    let nextWake = nextLease;
+    for (const run of executionFeed?.runs ?? []) {
+      if (run.status !== "boosting" || !run.deadline || !executionFeed) continue;
+      const remaining = Date.parse(run.deadline) - (clock + executionFeed.offset);
+      if (remaining > 0) nextWake = Math.min(nextWake, clock + (remaining % 1000 || 1000));
+    }
+    if (!Number.isFinite(nextWake)) return;
     const timer = window.setTimeout(() => {
-      setSupervised(current => Object.fromEntries(Object.entries(current).filter(([, until]) => Date.parse(until) > Date.now())));
-    }, Math.max(0, next - Date.now()));
+      const now = Date.now();
+      setClock(now);
+      if (nextLease <= now) {
+        setSupervised(current => Object.fromEntries(Object.entries(current).filter(([, until]) => Date.parse(until) > now)));
+      }
+    }, Math.max(0, nextWake - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [supervised]);
+  }, [clock, executionFeed, supervised]);
 
   async function supervise(rule: Rule, open: boolean) {
     setPending(true);
@@ -563,7 +669,7 @@ export function Automations({ language }: { language: string }) {
     const boost = rule.action.type === "purifier_boost" ? rule.action : undefined;
     const sceneId = rule.action.type === "scene" ? rule.action.scene_id : undefined;
     const scene = capabilities?.scenes.find(item => item.id === sceneId);
-    const unsafe = Boolean(boost && !device?.boost_guaranteed);
+    const unsafe = Boolean(boost && !canEnableBoost(device));
     const windowEnds = supervised[rule.id];
     const canSupervise = Boolean(boost && device?.boost_supervised && !rule.enabled);
     const testTooLong = Boolean(boost && boost.duration_seconds >= 300);
@@ -602,7 +708,9 @@ export function Automations({ language }: { language: string }) {
           {rule.trigger.type === "rpm_fall" ? copy.rpmFall : copy.stateChange}
           {device && ` · ${device.name}`} · {boost ? `${copy.boost} (${boost.duration_seconds} ${copy.seconds})` : scene?.name ?? copy.scene}
         </p>}
-      {purifier && boost && <p className="text-sm text-theme-secondary">{copy.afterBoost}</p>}
+      {boost && <RuleExecution feed={executionFeed} serverNow={clock + (executionFeed?.offset ?? 0)}
+        ready={rule.enabled || Boolean(windowEnds)} rule={rule} copy={copy} language={language} />}
+      {purifier && boost && <p className="text-sm text-theme-secondary">{device?.boost_venom_timer ? copy.venomTimer : copy.afterBoost}</p>}
       {unsafe && capabilities && <p id={hintId} className="text-sm text-theme-secondary">{copy.unsupported}</p>}
       {canSupervise && testTooLong && <p className="text-sm text-theme-secondary">{copy.durationForTest}</p>}
       <div className="flex flex-wrap gap-2">
