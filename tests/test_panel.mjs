@@ -575,6 +575,60 @@ test("keeps direct scene activation separate from the effects disclosure", async
 });
 
 
+test("edits Venom scenes without rounding stored light settings", async (t) => {
+  t.after(cleanup);
+  const scenePath = "/api/v1/smart-home/scenes";
+  const actions = [];
+  let scenes = [];
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path === scenePath && !request?.method) return Response.json(scenes);
+    if (path === scenePath + "/capabilities") {
+      return Response.json([{ entity_id: "light.lamp", name: "Lampka", brightness: true, color_temperature: true }]);
+    }
+    const payload = request.body ? JSON.parse(request.body) : undefined;
+    actions.push([path, request.method, payload]);
+    if (request.method === "DELETE") {
+      scenes = [];
+      return new Response(null, { status: 204 });
+    }
+    const light = payload.lights["light.lamp"];
+    scenes = [{ id: "wieczor", name: payload.name, editable: true, available: true, revision: request.method === "PUT" ? 2 : 1,
+      lights: [{ entity_id: "light.lamp", name: "Lampka", ...light, brightness: 63, brightness_pct: 25 }] }];
+    return Response.json(scenes[0]);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Sceny" }));
+  const create = await screen.findByRole("button", { name: "Nowa scena" });
+  await waitFor(() => assert.equal(create.disabled, false));
+  fireEvent.click(create);
+  fireEvent.change(screen.getByLabelText("Nazwa sceny"), { target: { value: "Wieczór" } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Lampka" }));
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Jasność (%)" }), { target: { value: "25" } });
+  fireEvent.click(screen.getByRole("button", { name: "Zapisz" }));
+  await screen.findByText("Zapisano scenę.");
+  assert.deepEqual(actions[0], [scenePath, "POST", { id: "wieczor", name: "Wieczór", description: null,
+    lights: { "light.lamp": { state: "on", brightness: 64 } } }]);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Wieczór · Szczegóły sceny" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edytuj scenę" }));
+  fireEvent.change(screen.getByLabelText("Nazwa sceny"), { target: { value: "Wieczór w salonie" } });
+  const save = screen.getByRole("button", { name: "Zapisz" });
+  await waitFor(() => assert.equal(save.disabled, false));
+  fireEvent.click(save);
+  await screen.findByRole("button", { name: "Uruchom scenę · Wieczór w salonie" });
+  assert.deepEqual(actions[1], [scenePath + "/wieczor", "PUT", { name: "Wieczór w salonie", description: null, revision: 1,
+    lights: { "light.lamp": { state: "on", brightness: 63 } } }]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Edytuj scenę" }));
+  fireEvent.click(screen.getByRole("button", { name: "Usuń scenę" }));
+  screen.getByText("Czy usunąć tę scenę?");
+  fireEvent.click(screen.getByRole("button", { name: "Usuń scenę" }));
+  await screen.findByText("Usunięto scenę.");
+  assert.deepEqual(actions[2], [scenePath + "/wieczor?revision=2", "DELETE", undefined]);
+});
+
+
 test("renders camera detections and does not print encoded event states as sensor values", async (t) => {
   t.after(cleanup);
   mockFetch(t, async path => path.endsWith("/devices") ? Response.json([

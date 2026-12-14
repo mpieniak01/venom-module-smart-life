@@ -32,6 +32,7 @@ def smart_home_client(tmp_path, monkeypatch):
                       "sensors": {"filter_life": "sensor.purifier_filter"}}},
     ]}))
     monkeypatch.setattr(smart_home, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(smart_home, "resolve_module_state_path", lambda **_: tmp_path / "home.db")
 
     home = {"state": "off", "commands": [], "confirm": True, "mode": "Manual"}
 
@@ -667,20 +668,23 @@ def test_lists_and_activates_only_configured_scenes(smart_home_client):
     assert evening["lights"] == [
         {
             "entity_id": LIGHT, "name": "Lampka", "state": "on",
-            "brightness_pct": 25, "color_temp_kelvin": 2700,
+            "brightness": 64, "brightness_pct": 25, "color_temp_kelvin": 2700,
         },
         {
             "entity_id": ceiling, "name": "Żyrandol", "state": "off",
-            "brightness_pct": None, "color_temp_kelvin": None,
+            "brightness": None, "brightness_pct": None, "color_temp_kelvin": None,
         },
     ]
-    assert outside["lights"] == []
+    assert outside["lights"][0]["entity_id"] == "light.other"
     assert home["commands"] == []
     assert client.post(url + "/missing/activate", headers=ORIGIN).status_code == 404
     assert client.post(url + "/outside/activate", headers=ORIGIN).status_code == 403
     assert client.post(url + "/native/activate").status_code == 403
-    for name in ("evening", "native"):
-        assert client.post(url + f"/{name}/activate", headers=ORIGIN).json() == {"accepted": True}
+    photo = client.post(url + "/evening/activate", headers=ORIGIN).json()
+    assert photo == {
+        "accepted": True, "confirmed": False, "confirmed_targets": 0, "total_targets": 2,
+    }
+    assert client.post(url + "/native/activate", headers=ORIGIN).json() == {"accepted": True}
     assert home["commands"] == [
         ("/api/services/scene/apply", {"entities": {
             LIGHT: {"state": "on", "brightness": 64, "color_temp_kelvin": 2700},
@@ -688,6 +692,49 @@ def test_lists_and_activates_only_configured_scenes(smart_home_client):
         }}),
         ("/api/services/scene/turn_on", {"entity_id": "scene.native"}),
     ]
+
+
+def test_scene_edit_is_shared_and_checks_revision_and_origin(smart_home_client):
+    client, home = smart_home_client
+    url = "/api/v1/smart-home/scenes"
+    home["light_attributes"] = {"supported_color_modes": ["color_temp"]}
+    assert client.get(url + "/capabilities").json() == [{
+        "entity_id": LIGHT, "name": "Lampka", "brightness": True, "color_temperature": True,
+    }]
+    definition = {"name": "Noc", "lights": {LIGHT: {
+        "state": "on", "brightness": 89, "color_temp_kelvin": 2700,
+    }}}
+    assert client.post(url, json={"id": "noc", **definition}).status_code == 403
+    created = client.post(url, headers=ORIGIN, json={"id": "noc", **definition})
+    assert created.status_code == 201
+    assert created.json()["revision"] == 1
+    assert created.json()["lights"][0]["brightness"] == 89
+    changed = {"revision": 1, **definition, "name": "Kino"}
+    assert client.put(url + "/noc", json=changed).status_code == 403
+    assert client.put(url + "/noc", headers=ORIGIN, json=changed).json()["revision"] == 2
+    assert client.put(url + "/noc", headers=ORIGIN, json=changed).status_code == 409
+    assert client.get(url + "/export").json()["scenes"]["noc"]["name"] == "Kino"
+    assert client.delete(url + "/noc?revision=2").status_code == 403
+    assert client.delete(url + "/noc?revision=1", headers=ORIGIN).status_code == 409
+    assert client.delete(url + "/noc?revision=2", headers=ORIGIN).status_code == 204
+    assert client.get(url).json() == []
+
+
+def test_scene_definition_survives_change_of_transport_entity(smart_home_client):
+    client, home = smart_home_client
+    path = smart_home.CONFIG_DIR / "smart-home.json"
+    cfg = json.loads(path.read_text())
+    cfg["devices"][0]["device_id"] = "salon_lampka"
+    cfg["scenes"] = {"noc": {"name": "Noc", "lights": {LIGHT: {"state": "off"}}}}
+    path.write_text(json.dumps(cfg))
+    url = "/api/v1/smart-home/scenes"
+    assert client.get(url).json()[0]["lights"][0]["entity_id"] == "salon_lampka"
+    cfg["devices"][0]["entity_id"] = "light.nowy_adapter"
+    cfg["scenes"] = {}
+    path.write_text(json.dumps(cfg))
+    assert client.get(url).json()[0]["lights"][0]["entity_id"] == "salon_lampka"
+    assert client.post(url + "/noc/activate", headers=ORIGIN).json()["accepted"]
+    assert home["commands"][-1][1] == {"entities": {"light.nowy_adapter": {"state": "off"}}}
 
 
 def test_live_stream_subscribes_only_to_configured_entities(smart_home_client, monkeypatch):

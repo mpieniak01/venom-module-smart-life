@@ -15,4 +15,6 @@ def test_manifest_contract() -> None:
     policy = payload["backend"]["data_policy"]
     assert policy["storage_mode"] == "core_prefixed"
     assert policy["mutation_guard"] == "core_environment_policy"
-    assert policy["state_files"] == ["activity.sqlite3", "weather.sqlite3", "de440s.bsp"]
+    assert policy["state_files"] == [
+        "activity.sqlite3", "weather.sqlite3", "home.sqlite3", "de440s.bsp",
+    ]

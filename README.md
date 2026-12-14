@@ -157,7 +157,14 @@ Włącz historię odczytu przez `history: true` w `details`. Dla wykresu odczytu
 
 W zakładce **Sceny** kliknij kafelek, aby uruchomić scenę. Osobna strzałka obok kafelka rozwija podgląd. Dla wpisów `lights` podgląd pokazuje skonfigurowany stan, jasność i temperaturę barwową urządzeń z `devices`.
 
-Każdy wpis w `scenes` ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
+Sceny edytujesz w Smart Life lub Pilocie. Oba widoki oraz czat korzystają z jednej
+biblioteki w pliku `home.sqlite3` w katalogu danych modułu. Przy pierwszym odczycie
+Venom importuje wpisy `scenes` z konfiguracji JSON i zachowuje ich kolejność.
+Kolejna edycja odbywa się w panelu. Możesz powiązać światło ze stałym identyfikatorem
+`device_id` w inwentarzu. Przy zmianie encji HA pozostaw ten identyfikator.
+Zapis korzysta z rewizji, więc równoległa edycja starszej wersji zgłasza konflikt.
+
+Każdy wpis w `scenes` przed migracją ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
 
 ```json
 {
@@ -197,14 +204,19 @@ i mieć włączone sterowanie; sprawdź obsługiwany zakres jasności i temperat
 każdego urządzenia. W wariancie HA najpierw skonfiguruj odpowiednie sceny w HA;
 opisy nie ustawiają parametrów i trzeba je aktualizować po zmianach w HA.
 
-Scal wybrane wpisy z istniejącym obiektem `scenes` lokalnego pliku
-`smart-home.json`, zachowując pozostałą konfigurację. Rozwiąż kolizje kluczy
-i przestrzegaj limitu 20 scen. Nie kopiuj szablonu ze znacznikami bez zmian.
+Przed pierwszym uruchomieniem biblioteki możesz scalić wybrane wpisy z obiektem
+`scenes` w `smart-home.json`. W istniejącej bibliotece dodaj sceny w panelu.
+Starsze odwołania do scen HA pozostają dostępne do uruchomienia. Nie kopiuj szablonu ze znacznikami bez zmian.
 Jasność w JSON ma skalę 1–255; przy wyłączeniu pomijamy jasność i temperaturę.
 Wariant Venoma steruje wyłącznie światłami wymienionymi w `lights`. W wariancie
 HA aktywacja obejmuje wszystkie urządzenia zapisane w scenie, w tym TV lub
 Ambilight, jeśli zostały do niej dodane. Przed aktywacją sprawdź skład sceny w HA.
 Szablony nie zawierają harmonogramu.
+
+Przed aktualizacją zachowaj lokalny plik konfiguracji. Przed wycofaniem aktualizacji
+pobierz aktualne definicje przez `GET /api/v1/smart-home/scenes/export` jako operator,
+zachowaj kopię bazy i uzupełnij pole `scenes` w pliku poprzedniej wersji. Ta wersja
+obsługuje maksymalnie 20 wpisów w JSON.
 
 Najpierw otwórz zakładkę Sceny i użyj wyłącznie osobnej strzałki podglądu
 ([PR #15](https://github.com/mpieniak01/venom-module-smart-life/pull/15)).

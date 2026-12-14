@@ -108,8 +108,11 @@ def _parse_command(text: str, *, question: bool) -> Command | None:
     return None
 
 
-def _matching_scenes(config: smart_home.SmartHomeConfig, name: str) -> list[smart_home.SceneConfig]:
-    return [scene for scene in config.scenes.values() if normalize(scene.name) == name]
+def _matching_scenes(config: smart_home.SmartHomeConfig, name: str) -> list[tuple[str, str]]:
+    return [
+        (row.id, scene.name) for row, scene in smart_home.configured_scenes(config)
+        if normalize(scene.name) == name
+    ]
 
 
 async def _watch_summary(period: str) -> str:
@@ -125,18 +128,26 @@ async def _handle_command(command: Command) -> str:
     if command.kind in {"catalog", "scenes"}:
         config = smart_home.load_device_config()
         if command.kind == "scenes":
-            names = ", ".join(scene.name for scene in config.scenes.values())
+            names = ", ".join(
+                scene.name for _, scene in smart_home.configured_scenes(config)
+            )
             return f"Sceny w panelu: {names}." if names else "Brak skonfigurowanych scen."
         names = ", ".join(device.name for device in config.devices)
         return f"Urządzenia w panelu: {names}.\nUżyj „/dom stan” lub „/dom możliwości” i nazwy."
-    config, token = smart_home.load_config()
     if command.kind == "scene":
+        config = smart_home.load_device_config()
         scenes = _matching_scenes(config, command.name)
         if len(scenes) != 1:
             return "Podaj jednoznaczną nazwę sceny z panelu."
-        smart_home.require_device_control()
-        await smart_home.apply_scene(config, token, scenes[0])
-        return f"Home Assistant przyjął polecenie uruchomienia sceny „{scenes[0].name}”."
+        scene_id, name = scenes[0]
+        result = await smart_home.run_scene(scene_id)
+        if result.get("confirmed") is False:
+            return (
+                f"Polecenie sceny „{name}” przyjęte. "
+                "Nie udało się potwierdzić stanu wszystkich świateł."
+            )
+        return f"Home Assistant przyjął polecenie uruchomienia sceny „{name}”."
+    config, token = smart_home.load_config()
     matches = [device for device in config.devices if matches_device(device, command.name)]
     if not matches:
         return "Nie ma takiej nazwy w Smart Life. Podaj nazwę urządzenia z panelu."
