@@ -13,6 +13,9 @@
       "state_files": [
         "activity.sqlite3",
         "weather.sqlite3",
+        "home.sqlite3",
+      "home.runner.sqlite3",
+      "home.commands.sqlite3",
         "de440s.bsp"
       ]
     }

@@ -157,7 +157,18 @@ Włącz historię odczytu przez `history: true` w `details`. Dla wykresu odczytu
 
 W zakładce **Sceny** kliknij kafelek, aby uruchomić scenę. Osobna strzałka obok kafelka rozwija podgląd. Dla wpisów `lights` podgląd pokazuje skonfigurowany stan, jasność i temperaturę barwową urządzeń z `devices`.
 
-Każdy wpis w `scenes` ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
+Sceny edytujesz w Smart Life lub Pilocie. Oba widoki oraz czat korzystają z jednej
+biblioteki w pliku `home.sqlite3` w katalogu danych modułu. Przy pierwszym odczycie
+Venom importuje wpisy `scenes` z konfiguracji JSON i zachowuje ich kolejność.
+Kolejna edycja odbywa się w panelu. Jeśli światło ma mieć stały `device_id`,
+ustaw go w inwentarzu przed pierwszym importem scen. Przy zmianie encji HA
+pozostaw ten identyfikator. Jeśli dodasz go do światła używanego już przez
+zapisaną scenę, otwórz scenę w edytorze, usuń stary cel, dodaj światło pod nowym
+identyfikatorem, odtwórz jego ustawienia i zapisz scenę. Restart zachowuje
+dotychczasowe klucze. Zapis korzysta z rewizji, więc równoległa edycja starszej
+wersji zgłasza konflikt.
+
+Każdy wpis w `scenes` przed migracją ma nazwę i wskazuje albo `entity_id` istniejącej sceny Home Assistanta, albo `lights`. Opcjonalne pole `description` opisuje działanie sceny, także gdy ustawienia istniejącej sceny są dostępne wyłącznie w Home Assistancie.
 
 ```json
 {
@@ -197,14 +208,19 @@ i mieć włączone sterowanie; sprawdź obsługiwany zakres jasności i temperat
 każdego urządzenia. W wariancie HA najpierw skonfiguruj odpowiednie sceny w HA;
 opisy nie ustawiają parametrów i trzeba je aktualizować po zmianach w HA.
 
-Scal wybrane wpisy z istniejącym obiektem `scenes` lokalnego pliku
-`smart-home.json`, zachowując pozostałą konfigurację. Rozwiąż kolizje kluczy
-i przestrzegaj limitu 20 scen. Nie kopiuj szablonu ze znacznikami bez zmian.
+Przed pierwszym uruchomieniem biblioteki możesz scalić wybrane wpisy z obiektem
+`scenes` w `smart-home.json`. W istniejącej bibliotece dodaj sceny w panelu.
+Starsze odwołania do scen HA pozostają dostępne do uruchomienia. Nie kopiuj szablonu ze znacznikami bez zmian.
 Jasność w JSON ma skalę 1–255; przy wyłączeniu pomijamy jasność i temperaturę.
 Wariant Venoma steruje wyłącznie światłami wymienionymi w `lights`. W wariancie
 HA aktywacja obejmuje wszystkie urządzenia zapisane w scenie, w tym TV lub
 Ambilight, jeśli zostały do niej dodane. Przed aktywacją sprawdź skład sceny w HA.
 Szablony nie zawierają harmonogramu.
+
+Przed aktualizacją zachowaj lokalny plik konfiguracji. Przed wycofaniem aktualizacji
+pobierz aktualne definicje przez `GET /api/v1/smart-home/scenes/export` jako operator,
+zachowaj kopię bazy i uzupełnij pole `scenes` w pliku poprzedniej wersji. Ta wersja
+obsługuje maksymalnie 20 wpisów w JSON.
 
 Najpierw otwórz zakładkę Sceny i użyj wyłącznie osobnej strzałki podglądu
 ([PR #15](https://github.com/mpieniak01/venom-module-smart-life/pull/15)).
@@ -537,3 +553,72 @@ zależy od osobnego PR-u Venoma, maintainer może ustawić zmienną repozytorium
 `VENOM_CORE_PR_REF` na pełny SHA testowanego commita hosta. Zmienna jest
 używana w przebiegach PR. Po scaleniu odpowiednich zmian w Venomie usuń ją,
 aby następne PR-y znów sprawdzały aktualną gałąź `main`.
+
+
+### Automatyzacje Venoma
+
+Karta **Automatyzacje** w Smart Life i Pilocie odczytuje reguły z tej samej bazy
+SQLite co sceny. Nowa reguła jest wyłączona. Włączona reguła zmiany stanu może
+uruchomić istniejącą scenę przy zamkniętym panelu. Kolejnych uruchomień pilnuje
+jeden wykonawca na bazę. Przebiegi obejmują przyczynę, źródło, wiek próbki,
+potwierdzenie i ewentualny wynik przywrócenia. Zakończone przebiegi są usuwane
+po 30 dniach przy kolejnym zakończeniu. Oczekujące przywracanie pozostaje w bazie.
+
+API jest dostępne pod /api/v1/smart-home/automations. GET i POST operują na
+bibliotece, PUT i DELETE pod /{id} wymagają bieżącej rewizji, /{id}/runs pokazuje
+historię, a POST /{id}/simulate wykonuje tę samą ocenę wyzwalacza bez działania
+na urządzeniu. Pusta symulacja odczytuje jedną aktualną próbkę. Aby sprawdzić
+przejście, podaj tablicę obserwacji w kolejności pomiarów. W symulacji
+historycznej czas każdej próbki jest traktowany jako czas jej odebrania.
+Odczyt bieżący korzysta z rzeczywistego czasu źródła.
+
+#### Dodatkowe oczyszczanie Xiaomi 4 Compact
+
+Pod oczyszczaczem w smart-home.json można skonfigurować sekcję
+purifier.automation. Poniższe wartości pokazują kształt konfiguracji.
+
+    {
+      "rpm": "sensor.purifier_rpm",
+      "favorite_level": "number.purifier_favorite_level",
+      "lan": {
+        "host": "192.168.10.20",
+        "xiaomi_id": 123456789,
+        "token_file": "purifier-lan.token"
+      },
+      "allow_supervised": true,
+      "allow_venom_timer": true
+    }
+
+Adres i numery encji należą do danej instalacji. Plik token_file jest w tym
+samym katalogu konfiguracji i zawiera 16-bajtowy klucz parowania zapisany jako
+32 znaki szesnastkowe. Ogranicz jego uprawnienia do właściciela procesu. Klient
+LAN odpytuje zweryfikowane urządzenie o obroty, zasilanie, tryb i nastawę.
+Jeśli zdefiniowano LAN, utrata tego połączenia oznacza niedostępność próbki.
+Odczyt RPM przez HA zachowuje znacznik czasu encji. Zapis trybu i nastawy
+nadal przechodzi przez skonfigurowane encje HA.
+
+W formularzu wybierz spadek RPM oraz dodatkowe oczyszczanie na tym samym
+urządzeniu. Zachowaj domyślne 60 sekund od potwierdzenia podbicia. Progi i czas
+stabilizacji ustal z odczytów rzeczywistych cykli Auto. Cykl obrotów liczy
+się tylko, gdy oczyszczacz jest włączony i pracuje w trybie Auto. Przed
+podbiciem Venom jeszcze raz odczytuje zasilanie i tryb urządzenia. Jeden
+harmonogram obsługuje odczyty, zapisane terminy wszystkich reguł i ponawianie
+po przerwie. Zostawia dwie sekundy przerwy między cyklami odczytu, a między
+nimi może obudzić się na najbliższy termin powrotu do Auto.
+
+Przy włączonym allow_supervised i działającym odczycie LAN operator może otworzyć na pięć
+minut próbę nadzorowaną, obserwując oczyszczacz. Zamknięcie próby kończy aktywne
+podbicie z próbą potwierdzenia powrotu do Auto. Jeżeli połączenie zanikło,
+Venom ponawia przywrócenie po odzyskaniu dostępu, o ile stan urządzenia nadal
+odpowiada zapisanej sekwencji. Historia pokazuje przywracanie, które wymaga
+sprawdzenia.
+
+Ustaw allow_venom_timer dla urządzenia z działającym odczytem LAN i zapisem
+trybu przez HA, aby umożliwić stałe włączenie reguły. Venom zapisuje termin
+w bazie przed zmianą ustawień. Po potwierdzeniu podbicia odlicza ustawiony
+czas. Po awaryjnym restarcie podejmuje odliczanie z bazy albo przywraca Auto
+od razu, jeżeli termin minął. Przy planowym zatrzymaniu podejmuje próbę
+zakończenia podbicia. Bez łączności oczyszczacz może dłużej pracować ręcznie.
+Venom zachowuje oczekujące przywracanie i ponawia je po odzyskaniu dostępu.
+Powrót do Auto ma pierwszeństwo, a odczyt z urządzenia potwierdza wynik.
+Wyłączenie reguły kończy podbicie, za które nadal odpowiada Venom.

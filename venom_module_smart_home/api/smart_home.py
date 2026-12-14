@@ -5,8 +5,9 @@ import base64
 import math
 import os
 import re
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, suppress
+import sqlite3
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,9 +19,17 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, 
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from venom_core.api.transport_access import is_localhost_request, require_operator_request
-from venom_core.core.module_data_policy import ensure_module_mutation_allowed
+from venom_core.core.module_data_policy import (
+    ensure_module_mutation_allowed,
+    resolve_module_state_path,
+)
 
+from ..home_store import SceneConflict, SceneNotFound, SceneStore, StoredScene
 from .activity import router as activity_router
+from .automation_gateway import PurifierAutomationConfig
+from .automation_runtime import manual_device_control
+from .automation_runtime import runtime as automation_runtime
+from .automations import router as automations_router
 from .camera_analysis import (
     CameraAnalysisConfig,
     CameraAnalysisView,
@@ -59,6 +68,7 @@ ScriptId = Annotated[str, Field(pattern=r"^script\.[a-z0-9_]+$")]
 AppName = Annotated[str, Field(min_length=1, max_length=100)]
 SceneId = Annotated[str, Field(pattern=r"^scene\.[a-z0-9_]+$")]
 SceneKey = Annotated[str, Field(pattern=r"^[a-z0-9_]{1,60}$")]
+DeviceKey = Annotated[str, Field(pattern=r"^[a-z0-9_][a-z0-9_.-]{0,119}$")]
 DeviceType = Literal["camera", "outlet"]
 SensorId = Annotated[str, Field(pattern=r"^sensor\.[a-z0-9_]+$")]
 Channel = Annotated[int, Field(strict=True, ge=0, le=255)]
@@ -87,6 +97,7 @@ VACUUM_ACTIONS: dict[VacuumAction, tuple[int, set[str], set[str]]] = {
 class PurifierConfig(BaseModel):
     mode: SelectId
     sensors: dict[Metric, SensorId] = Field(default_factory=dict)
+    automation: PurifierAutomationConfig | None = None
 
 
 class DetailEntityConfig(BaseModel):
@@ -108,6 +119,7 @@ class TelevisionConfig(BaseModel):
 
 class DeviceConfig(BaseModel):
     entity_id: EntityId
+    device_id: DeviceKey | None = None
     name: str
     conversation_aliases: list[AppName] = Field(default_factory=list, max_length=24)
     power_control: bool = False
@@ -147,7 +159,7 @@ class SceneConfig(BaseModel):
     name: Annotated[str, Field(min_length=1, max_length=100)]
     description: Annotated[str, Field(min_length=1, max_length=240)] | None = None
     entity_id: SceneId | None = None
-    lights: dict[LightId, SceneLight] = Field(default_factory=dict, max_length=16)
+    lights: dict[DeviceKey, SceneLight] = Field(default_factory=dict, max_length=16)
 
     @model_validator(mode="after")
     def check_target(self) -> SceneConfig:
@@ -161,11 +173,44 @@ class SmartHomeConfig(BaseModel):
     native_home_assistant: NativeHomeAssistantConfig | None = None
     scenes: dict[SceneKey, SceneConfig] = Field(default_factory=dict, max_length=20)
 
+    @model_validator(mode="after")
+    def check_device_ids(self) -> SmartHomeConfig:
+        ids = [device.device_id or device.entity_id for device in self.devices]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Duplicate Smart Home device ID")
+        entities = {device.entity_id for device in self.devices}
+        if len(entities) != len(self.devices):
+            raise ValueError("Duplicate Smart Home entity ID")
+        return self
+
+
+class SceneEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    name: Annotated[str, Field(min_length=1, max_length=100)]
+    description: Annotated[str, Field(min_length=1, max_length=240)] | None = None
+    lights: dict[DeviceKey, SceneLight] = Field(min_length=1, max_length=16)
+
+
+class SceneCreate(SceneEdit):
+    id: SceneKey
+
+
+class SceneUpdate(SceneEdit):
+    revision: Annotated[int, Field(ge=1)]
+
+
+class SceneCapability(BaseModel):
+    entity_id: DeviceKey
+    name: str
+    brightness: bool
+    color_temperature: bool
+
 
 class SceneLightView(BaseModel):
-    entity_id: LightId
+    entity_id: DeviceKey
     name: str
     state: Literal["on", "off"]
+    brightness: int | None = None
     brightness_pct: int | None = None
     color_temp_kelvin: int | None = None
 
@@ -174,6 +219,8 @@ class SceneView(BaseModel):
     id: str
     name: str
     available: bool
+    revision: int
+    editable: bool
     description: str | None = None
     lights: list[SceneLightView] = Field(default_factory=list)
 
@@ -259,6 +306,7 @@ class EntitySnapshot:
     attributes: dict
     last_changed: str | None = None
     last_updated: str | None = None
+    last_reported: str | None = None
 
 
 class VacuumRequest(BaseModel):
@@ -368,7 +416,7 @@ def smart_home_request(request: Request) -> None:
     if is_localhost_request(request) and request.url.hostname not in LOCAL_HOSTS:
         raise HTTPException(403, detail="local_access_required")
     require_operator_request(request)
-    if request.method == "POST":
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         if not is_same_origin_request(request):
             raise HTTPException(403, detail="same_origin_required")
         require_device_control()
@@ -405,6 +453,7 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.smart_life_camera_monitors = {}
     startup = asyncio.create_task(start_configured_home_assistant())
+    automation_task = asyncio.create_task(automation_runtime.run(), name="smart-home-automations")
     try:
         try:
             config, token = load_config()
@@ -433,9 +482,12 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
                     *(monitor.live.close() for monitor in monitors.values() if monitor.live),
                 )
     finally:
+        automation_task.cancel()
         startup.cancel()
         with suppress(asyncio.CancelledError):
             await startup
+        with suppress(asyncio.CancelledError):
+            await automation_task
 
 
 router = APIRouter(
@@ -446,6 +498,7 @@ router = APIRouter(
 )
 router.include_router(activity_router)
 router.include_router(weather_router)
+router.include_router(automations_router)
 
 
 def load_device_config() -> SmartHomeConfig:
@@ -458,14 +511,17 @@ def load_device_config() -> SmartHomeConfig:
 
 
 def load_config() -> tuple[SmartHomeConfig, str]:
-    config = load_device_config()
+    return load_device_config(), load_token()
+
+
+def load_token() -> str:
     try:
         token = (CONFIG_DIR / "smart-home.token").read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as exc:
         raise HTTPException(503, detail="not_configured") from exc
     if not token:
         raise HTTPException(503, detail="not_configured")
-    return config, token
+    return token
 
 
 def configured_device(config: SmartHomeConfig, entity_id: str) -> DeviceConfig:
@@ -516,6 +572,7 @@ async def read_snapshot(client: httpx.AsyncClient, entity_id: str) -> EntitySnap
                 attributes,
                 last_changed=optional_text(payload.get("last_changed")),
                 last_updated=optional_text(payload.get("last_updated")),
+                last_reported=optional_text(payload.get("last_reported")),
             )
     except (KeyError, ValueError, TypeError) as exc:
         raise HTTPException(502, detail="home_assistant_error") from exc
@@ -621,16 +678,21 @@ async def read_television(
     )
 
 
+async def read_member_brightness(
+    client: httpx.AsyncClient, members: list[str],
+) -> dict[str, int | None]:
+    readings = await asyncio.gather(*(read_entity(client, member) for member in members))
+    return {
+        member: light_state(attrs).brightness if member_state == "on" else None
+        for member, (member_state, attrs) in zip(members, readings, strict=True)
+    }
+
+
 async def read_device(client: httpx.AsyncClient, device: DeviceConfig) -> DeviceState:
     state, attributes = await read_entity(client, device.entity_id)
     light = light_state(attributes) if device.entity_id.startswith("light.") else None
     if light is not None and device.brightness_members:
-        members = device.brightness_members
-        readings = await asyncio.gather(*(read_entity(client, member) for member in members))
-        light.member_brightness = {
-            member: light_state(attrs).brightness if member_state == "on" else None
-            for member, (member_state, attrs) in zip(members, readings, strict=True)
-        }
+        light.member_brightness = await read_member_brightness(client, device.brightness_members)
     features = attributes.get("supported_features")
     vacuum_actions = [
         action
@@ -730,10 +792,14 @@ async def apply_power(
     domain = device.entity_id.split(".", 1)[0]
     if not device.power_control or domain not in {"light", "switch", "media_player"}:
         raise HTTPException(403, detail="power_not_allowed")
-    async with home_assistant_client(token) as client:
+    async with (
+        manual_device_control(device) as confirm_manual,
+        home_assistant_client(token) as client,
+    ):
         current = await read_device(client, device)
         state = observed_power_state(current)
         if state == target:
+            confirm_manual(False)
             return PowerResult(device=current, confirmed=True)
         if state not in {"on", "off"}:
             raise HTTPException(409, detail="device_unavailable")
@@ -746,9 +812,11 @@ async def apply_power(
             client, "POST", f"services/{domain}/turn_{target}",
             json={"entity_id": device.entity_id},
         )
-        return await confirm(
+        result = await confirm(
             client, device, lambda observed: observed_power_state(observed) == target,
         )
+        confirm_manual(result.confirmed)
+        return result
 
 
 @router.post("/devices/{entity_id}/vacuum")
@@ -929,26 +997,37 @@ async def set_purifier_mode(entity_id: str, request: ModeRequest) -> PowerResult
     return await apply_purifier_mode(device, token, request)
 
 
+async def select_purifier_mode(
+    client: httpx.AsyncClient, purifier: PurifierConfig, option: str,
+) -> None:
+    await query(
+        client, "POST", "services/select/select_option",
+        json={"entity_id": purifier.mode, "option": option},
+    )
+
+
 async def apply_purifier_mode(
     device: DeviceConfig, token: str, request: ModeRequest
 ) -> PowerResult:
     if device.purifier is None or not device.power_control:
         raise HTTPException(403, detail="power_not_allowed")
-    async with home_assistant_client(token) as client:
+    async with (
+        manual_device_control(device) as confirm_manual,
+        home_assistant_client(token) as client,
+    ):
         current = await read_device(client, device)
         if current.state != "on" or current.purifier is None or current.purifier.mode is None:
             raise HTTPException(409, detail="device_unavailable")
         if request.mode not in current.purifier.options:
             raise HTTPException(422, detail="purifier_mode_unsupported")
-        await query(
-            client, "POST", "services/select/select_option",
-            json={"entity_id": device.purifier.mode, "option": request.mode},
-        )
-        return await confirm(
+        await select_purifier_mode(client, device.purifier, request.mode)
+        result = await confirm(
             client, device,
             lambda observed: observed.purifier is not None
             and observed.purifier.mode == request.mode,
         )
+        confirm_manual(result.confirmed)
+        return result
 
 
 @router.post("/devices/{entity_id}/vacuum-mode")
@@ -982,64 +1061,225 @@ async def apply_vacuum_mode(device: DeviceConfig, token: str, request: ModeReque
         )
 
 
-def scene_enabled(config: SmartHomeConfig, scene: SceneConfig) -> bool:
-    writable = {device.entity_id for device in config.devices if device.power_control}
-    return scene.lights.keys() <= writable
+def scene_device_id(device: DeviceConfig) -> str:
+    return device.device_id or device.entity_id
+
+
+def scene_devices(config: SmartHomeConfig) -> dict[str, DeviceConfig]:
+    return {
+        scene_device_id(device): device for device in config.devices
+        if device.power_control and device.entity_id.startswith("light.")
+    }
+
+
+def open_scene_store(config: SmartHomeConfig) -> SceneStore:
+    store = SceneStore(resolve_module_state_path(module_id="smart_home", file_name="home.sqlite3"))
+    aliases = {device.entity_id: scene_device_id(device) for device in config.devices}
+    definitions = {}
+    for key, scene in config.scenes.items():
+        data = scene.model_dump(exclude_none=True)
+        data["lights"] = {
+            aliases.get(eid, eid): value for eid, value in data["lights"].items()
+        }
+        definitions[key] = data
+    store.initialize(definitions, allow_write=require_device_control)
+    return store
+
+
+@contextmanager
+def scene_storage(config: SmartHomeConfig) -> Iterator[SceneStore]:
+    try:
+        yield open_scene_store(config)
+    except SceneNotFound as exc:
+        raise HTTPException(404, detail="scene_not_found") from exc
+    except SceneConflict as exc:
+        raise HTTPException(409, detail="scene_conflict") from exc
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        raise HTTPException(503, detail="scene_store_unavailable") from exc
+
+
+def configured_scenes(config: SmartHomeConfig) -> list[tuple[StoredScene, SceneConfig]]:
+    with scene_storage(config) as store:
+        return [(row, SceneConfig.model_validate(row.definition)) for row in store.list()]
+
+
+def scene_view(
+    row: StoredScene, scene: SceneConfig, devices: dict[str, DeviceConfig], available: bool,
+) -> SceneView:
+    return SceneView(
+        id=row.id,
+        name=scene.name,
+        description=scene.description,
+        available=available,
+        revision=row.revision,
+        editable=not scene.entity_id,
+        lights=[
+            SceneLightView(
+                entity_id=key, name=devices[key].name if key in devices else key, state=light.state,
+                brightness=light.brightness,
+                brightness_pct=(
+                    brightness_percent(light.brightness)
+                    if light.state == "on" and light.brightness is not None else None
+                ),
+                color_temp_kelvin=light.color_temp_kelvin,
+            )
+            for key, light in scene.lights.items()
+        ],
+    )
 
 
 @router.get("/scenes")
 async def scenes(response: Response) -> list[SceneView]:
-    config, token = load_config()
+    config = load_device_config()
     response.headers["Cache-Control"] = "no-store"
-    native = {key: scene.entity_id for key, scene in config.scenes.items() if scene.entity_id}
-    availability = {}
+    devices = scene_devices(config)
+    definitions = configured_scenes(config)
+    native = [(row.id, scene.entity_id) for row, scene in definitions if scene.entity_id]
+    available = {}
     if native:
-        async with home_assistant_client(token) as client:
-            results = await asyncio.gather(*(read_entity(client, eid) for eid in native.values()))
-            availability = {
-                key: state != "unavailable"
-                for key, (state, _) in zip(native, results, strict=True)
-            }
-    names = {device.entity_id: device.name for device in config.devices}
-    return [
-        SceneView(
-            id=key,
-            name=scene.name,
-            available=availability.get(key, scene_enabled(config, scene)),
-            description=scene.description,
-            lights=[
-                SceneLightView(
-                    entity_id=eid,
-                    name=names[eid],
-                    state=light.state,
-                    brightness_pct=(
-                        brightness_percent(light.brightness)
-                        if light.state == "on" and light.brightness is not None else None
-                    ),
-                    color_temp_kelvin=light.color_temp_kelvin if light.state == "on" else None,
+        try:
+            async with home_assistant_client(load_token()) as client:
+                results = await asyncio.gather(
+                    *(read_entity(client, eid) for _, eid in native), return_exceptions=True,
                 )
-                for eid, light in scene.lights.items()
-                if eid in names
-            ],
+        except HTTPException:
+            results = []
+        available = {
+            key: isinstance(value, tuple) and value[0] != "unavailable"
+            for (key, _), value in zip(native, results)
+        }
+    return [
+        scene_view(
+            row, scene, devices,
+            available.get(row.id, False) if scene.entity_id else set(scene.lights) <= set(devices),
         )
-        for key, scene in config.scenes.items()
+        for row, scene in definitions
     ]
 
 
+@router.get("/scenes/capabilities")
+async def scene_capabilities(response: Response) -> list[SceneCapability]:
+    config = load_device_config()
+    response.headers["Cache-Control"] = "no-store"
+    devices = scene_devices(config)
+    try:
+        async with home_assistant_client(load_token()) as client:
+            results = await asyncio.gather(
+                *(read_entity(client, d.entity_id) for d in devices.values()),
+                return_exceptions=True,
+            )
+    except HTTPException:
+        results = [None] * len(devices)
+    capabilities = []
+    for (key, device), observed in zip(devices.items(), results, strict=True):
+        attributes = observed[1] if isinstance(observed, tuple) else {}
+        light = light_state(attributes)
+        capabilities.append(SceneCapability(
+            entity_id=key, name=device.name, brightness=light.brightness_supported,
+            color_temperature="color_temp" in (attributes.get("supported_color_modes") or []),
+        ))
+    return capabilities
+
+
+@router.get("/scenes/export")
+async def export_scenes(response: Response) -> dict[str, dict[str, object]]:
+    response.headers["Cache-Control"] = "no-store"
+    config = load_device_config()
+    aliases = {scene_device_id(device): device.entity_id for device in config.devices}
+    definitions = {}
+    for row, scene in configured_scenes(config):
+        data = scene.model_dump(exclude_none=True)
+        data["lights"] = {aliases.get(key, key): value for key, value in data["lights"].items()}
+        definitions[row.id] = data
+    return {"scenes": definitions}
+
+
+def editable_scene(request: SceneEdit, config: SmartHomeConfig) -> SceneConfig:
+    if not request.lights.keys() <= scene_devices(config).keys():
+        raise HTTPException(422, detail="scene_target_not_configured")
+    return SceneConfig(name=request.name, description=request.description, lights=request.lights)
+
+
+@router.post("/scenes", status_code=201)
+async def create_scene(request: SceneCreate) -> SceneView:
+    config = load_device_config()
+    scene = editable_scene(request, config)
+    with scene_storage(config) as store:
+        row = store.create(request.id, scene.model_dump(exclude_none=True))
+    return scene_view(row, scene, scene_devices(config), True)
+
+
+@router.put("/scenes/{scene_id}")
+async def update_scene(scene_id: SceneKey, request: SceneUpdate) -> SceneView:
+    config = load_device_config()
+    scene = editable_scene(request, config)
+    with scene_storage(config) as store:
+        current = store.get(scene_id)
+        if current is None:
+            raise SceneNotFound(scene_id)
+        if current.definition.get("entity_id"):
+            raise HTTPException(409, detail="native_scene_read_only")
+        row = store.update(scene_id, request.revision, scene.model_dump(exclude_none=True))
+    return scene_view(row, scene, scene_devices(config), True)
+
+
+@router.delete("/scenes/{scene_id}", status_code=204)
+async def delete_scene(scene_id: SceneKey, revision: Annotated[int, Query(ge=1)]) -> Response:
+    config = load_device_config()
+    with scene_storage(config) as store:
+        store.delete(scene_id, revision)
+    return Response(status_code=204)
+
+
 @router.post("/scenes/{scene_id}/activate")
-async def activate_scene(scene_id: SceneKey) -> dict[str, bool]:
+async def activate_scene(scene_id: SceneKey) -> dict[str, bool | int]:
+    return await run_scene(scene_id)
+
+
+async def run_scene(scene_id: str) -> dict[str, bool | int]:
+    require_device_control()
     config, token = load_config()
-    scene = config.scenes.get(scene_id)
-    if scene is None:
-        raise HTTPException(404, detail="scene_not_found")
+    with scene_storage(config) as store:
+        row = store.get(scene_id)
+        if row is None:
+            raise SceneNotFound(scene_id)
+        scene = SceneConfig.model_validate(row.definition)
     return await apply_scene(config, token, scene)
+
+
+async def confirm_scene_light(
+    client: httpx.AsyncClient, device: DeviceConfig, target: SceneLight,
+) -> bool:
+    for retry in range(3):
+        if retry:
+            await asyncio.sleep(.2)
+        try:
+            power, attributes = await read_entity(client, device.entity_id)
+            if power != target.state:
+                continue
+            if power == "off":
+                return True
+            light = light_state(attributes)
+            if target.brightness is not None and device.brightness_members:
+                light.member_brightness = await read_member_brightness(
+                    client, device.brightness_members,
+                )
+        except HTTPException:
+            return False
+        if target.brightness is not None and not brightness_matches(light, target.brightness):
+            continue
+        kelvin = light.kelvin
+        if target.color_temp_kelvin is None or (
+            kelvin is not None and abs(kelvin - target.color_temp_kelvin) <= 25
+        ):
+            return True
+    return False
 
 
 async def apply_scene(
     config: SmartHomeConfig, token: str, scene: SceneConfig
-) -> dict[str, bool]:
-    if not scene_enabled(config, scene):
-        raise HTTPException(403, detail="scene_not_allowed")
+) -> dict[str, bool | int]:
+    """Apply the scene through the current device adapter and verify observable state."""
     async with home_assistant_client(token) as client:
         if scene.entity_id:
             state, _ = await read_entity(client, scene.entity_id)
@@ -1048,12 +1288,24 @@ async def apply_scene(
             await query(
                 client, "POST", "services/scene/turn_on", json={"entity_id": scene.entity_id}
             )
-        else:
-            entities = {
-                eid: light.model_dump(exclude_none=True) for eid, light in scene.lights.items()
+            return {"accepted": True}
+
+        devices = scene_devices(config)
+        if not scene.lights.keys() <= devices.keys():
+            raise HTTPException(403, detail="scene_not_allowed")
+        await query(client, "POST", "services/scene/apply", json={
+            "entities": {
+                devices[key].entity_id: light.model_dump(exclude_none=True)
+                for key, light in scene.lights.items()
             }
-            await query(client, "POST", "services/scene/apply", json={"entities": entities})
-    return {"accepted": True}
+        })
+        matches = await asyncio.gather(*(
+            confirm_scene_light(client, devices[key], light) for key, light in scene.lights.items()
+        ))
+        return {
+            "accepted": True, "confirmed": all(matches), "confirmed_targets": sum(matches),
+            "total_targets": len(matches),
+        }
 
 
 def camera_settings(device: DeviceConfig) -> CameraControlConfig:
@@ -1166,7 +1418,9 @@ async def events() -> StreamingResponse:
             entities.update(
                 entity for entity in (device.television.apps, device.television.remote) if entity
             )
-    entities.update(scene.entity_id for scene in config.scenes.values() if scene.entity_id)
+    entities.update(
+        scene.entity_id for _, scene in configured_scenes(config) if scene.entity_id
+    )
     return StreamingResponse(
         state_changes(token, sorted(entities)), media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},

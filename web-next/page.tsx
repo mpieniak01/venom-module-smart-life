@@ -9,6 +9,7 @@ import { useLanguage } from "@/lib/i18n";
 
 import { activityCopy, type ActivityPeriod, type ActivitySourceFilter } from "./activity-data";
 import { ActivityView } from "./activity-view";
+import { Automations, automationCopy } from "./automations";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
 import { SmartHomeCameraTile } from "./camera-details";
@@ -24,7 +25,7 @@ import { TelevisionDetails } from "./television";
 import { weatherCopy, type WeatherPeriod } from "./weather-data";
 import { WeatherView } from "./weather-view";
 
-const homeTabs = ["devices", "history", "scenes"] as const;
+const homeTabs = ["devices", "history", "scenes", "automations"] as const;
 const areas = ["home", "activity", "weather"] as const;
 type HomeTab = (typeof homeTabs)[number];
 type Area = (typeof areas)[number];
@@ -568,7 +569,7 @@ export default function SmartHomePage() {
                 if (next === undefined) return;
                 event.preventDefault();
                 selectTab(homeTabs[next], true);
-              }}>{item === "history" ? copy.homeHistory : item === "scenes" ? details.scenes.tab : details.devices}
+              }}>{item === "history" ? copy.homeHistory : item === "scenes" ? details.scenes.tab : item === "automations" ? automationCopy(language).tab : details.devices}
             </Button>
           ))}
         </div>
@@ -581,6 +582,10 @@ export default function SmartHomePage() {
       <section role="tabpanel" id="smart-home-panel-scenes" aria-labelledby="smart-home-tab-scenes"
         hidden={tab !== "scenes"}>
         {tab === "scenes" && <Scenes copy={details} offline={Boolean(issue)} refresh={() => void refresh()} />}
+      </section>
+      <section role="tabpanel" id="smart-home-panel-automations" aria-labelledby="smart-home-tab-automations"
+        hidden={tab !== "automations"}>
+        {tab === "automations" && <Automations language={language} />}
       </section>
       <section role="tabpanel" id="smart-home-panel-devices" aria-labelledby="smart-home-tab-devices"
         className="space-y-3 sm:space-y-4" hidden={tab !== "devices"}>
