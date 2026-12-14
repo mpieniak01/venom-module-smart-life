@@ -549,3 +549,60 @@ zależy od osobnego PR-u Venoma, maintainer może ustawić zmienną repozytorium
 `VENOM_CORE_PR_REF` na pełny SHA testowanego commita hosta. Zmienna jest
 używana w przebiegach PR. Po scaleniu odpowiednich zmian w Venomie usuń ją,
 aby następne PR-y znów sprawdzały aktualną gałąź `main`.
+
+
+### Automatyzacje Venoma
+
+Karta **Automatyzacje** w Smart Life i Pilocie odczytuje reguły z tej samej bazy
+SQLite co sceny. Nowa reguła jest wyłączona. Włączona reguła zmiany stanu może
+uruchomić istniejącą scenę przy zamkniętym panelu. Kolejnych uruchomień pilnuje
+jeden wykonawca na bazę. Przebiegi obejmują przyczynę, źródło, wiek próbki,
+potwierdzenie i ewentualny wynik przywrócenia. Zakończone przebiegi są usuwane
+po 30 dniach przy kolejnym zakończeniu. Oczekujące przywracanie pozostaje w bazie.
+
+API jest dostępne pod /api/v1/smart-home/automations. GET i POST operują na
+bibliotece, PUT i DELETE pod /{id} wymagają bieżącej rewizji, /{id}/runs pokazuje
+historię, a POST /{id}/simulate wykonuje tę samą ocenę wyzwalacza bez działania
+na urządzeniu. Pusta symulacja odczytuje jedną aktualną próbkę. Aby sprawdzić
+przejście, podaj tablicę obserwacji w kolejności pomiarów. W symulacji
+historycznej czas każdej próbki jest traktowany jako czas jej odebrania.
+Odczyt bieżący korzysta z rzeczywistego czasu źródła.
+
+#### Dodatkowe oczyszczanie Xiaomi 4 Compact
+
+Pod oczyszczaczem w smart-home.json można skonfigurować sekcję
+purifier.automation. Poniższe wartości pokazują kształt konfiguracji.
+
+    {
+      "rpm": "sensor.purifier_rpm",
+      "favorite_level": "number.purifier_favorite_level",
+      "lan": {
+        "host": "192.168.10.20",
+        "xiaomi_id": 123456789,
+        "token_file": "purifier-lan.token"
+      },
+      "allow_supervised": true
+    }
+
+Adres i numery encji należą do danej instalacji. Plik token_file jest w tym
+samym katalogu konfiguracji i zawiera 16-bajtowy klucz parowania zapisany jako
+32 znaki szesnastkowe. Ogranicz jego uprawnienia do właściciela procesu. Klient
+LAN odpytuje zweryfikowane urządzenie o obroty, zasilanie, tryb i nastawę.
+Jeśli zdefiniowano LAN, utrata tego połączenia oznacza niedostępność próbki.
+Odczyt RPM przez HA zachowuje znacznik czasu encji. Zapis trybu i nastawy
+nadal przechodzi przez skonfigurowane encje HA.
+
+W formularzu wybierz spadek RPM oraz dodatkowe oczyszczanie na tym samym
+urządzeniu. Zachowaj domyślne 60 sekund od potwierdzenia podbicia. Progi i czas
+stabilizacji ustal z odczytów rzeczywistych cykli Auto. Przy włączonym
+allow_supervised i działającym odczycie LAN operator może otworzyć na pięć
+minut próbę nadzorowaną, obserwując oczyszczacz. Zamknięcie próby kończy aktywne
+podbicie z próbą potwierdzenia powrotu do Auto. Jeżeli połączenie zanikło,
+Venom ponawia przywrócenie po odzyskaniu dostępu, o ile stan urządzenia nadal
+odpowiada zapisanej sekwencji. Historia pokazuje przywracanie, które wymaga
+sprawdzenia.
+
+Stałe włączenie reguły Xiaomi jest zablokowane do czasu potwierdzenia, że
+czas pracy ręcznej jest ograniczony także podczas zatrzymania backendu lub
+utraty łączności. Aby wycofać automatyzacje, wyłącz reguły, zakończ otwarte próby
+i sprawdź stan ostatnich przebiegów przed zmianą wersji. Zachowaj bazę scen.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from asyncio import run
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from venom_core.api import transport_access
 
-from venom_module_smart_home.api import smart_home
+from venom_module_smart_home.api import automation_gateway, automation_runtime, smart_home
+from venom_module_smart_home.automation_models import Observation, PurifierState
 from venom_module_smart_home.conversation import create_provider
 
 LIGHT = "light.lampka"
@@ -947,3 +949,174 @@ def test_youtube_link_parser_accepts_only_video_links(link, video):
             smart_home.youtube_video_id(link)
         assert rejected.value.status_code == 422
         assert rejected.value.detail == "invalid_youtube_link"
+
+
+AUTOMATIONS = "/api/v1/smart-home/automations"
+
+
+def _automation_config(*, xiaomi: bool = False):
+    path = smart_home.CONFIG_DIR / "smart-home.json"
+    config = json.loads(path.read_text())
+    config["scenes"] = {"_desk": {"name": "Biurko", "lights": {LIGHT: {"state": "on"}}}}
+    purifier = config["devices"][2]["purifier"]
+    purifier["automation"] = {"rpm": "sensor.purifier_rpm", "favorite_level": "number.level"}
+    if xiaomi:
+        purifier["automation"].update(
+            allow_supervised=True,
+            lan={"host": "192.168.10.20", "xiaomi_id": 41, "token_file": "purifier.token"},
+        )
+    path.write_text(json.dumps(config))
+
+
+def _rule(*, purifier: bool = False):
+    trigger = {"type": "state_change", "device_id": LIGHT, "capability": "power", "to": "on"}
+    action = {"type": "scene", "scene_id": "_desk"}
+    if purifier:
+        trigger = {"type": "rpm_fall", "device_id": "switch.purifier", "high": 1500, "low": 550}
+        action = {"type": "purifier_boost", "device_id": "switch.purifier", "duration_seconds": 60}
+    return {"id": "test-rule", "name": "Moja reguła", "trigger": trigger, "action": action}
+
+
+def test_automation_crud_simulation_and_access(smart_home_client):
+    client, home = smart_home_client
+    _automation_config()
+    assert client.get(AUTOMATIONS).json() == []
+    assert not (smart_home.CONFIG_DIR / "home.db").exists()
+    capabilities = client.get(f"{AUTOMATIONS}/capabilities").json()
+    assert capabilities["scenes"] == [{"id": "_desk", "name": "Biurko"}]
+    assert "purifier.rpm" in capabilities["devices"][1]["capabilities"]
+    url = f"{AUTOMATIONS}/test-rule"
+    rule = _rule()
+    assert client.post(AUTOMATIONS, json=rule).status_code == 403
+    bad_source = {**rule["trigger"], "device_id": "light.other"}
+    assert client.post(
+        AUTOMATIONS, headers=ORIGIN, json={**rule, "trigger": bad_source},
+    ).json()["detail"] == "unsupported_automation_source"
+    assert client.post(
+        AUTOMATIONS, headers=ORIGIN, json={**rule, "enabled": True},
+    ).json()["detail"] == "automation_must_start_disabled"
+    created = client.post(AUTOMATIONS, headers=ORIGIN, json=rule)
+    assert created.status_code == 201
+    assert client.post(AUTOMATIONS, headers=ORIGIN, json=rule).status_code == 409
+    assert client.get(AUTOMATIONS).json() == [created.json()]
+    now = datetime.now(timezone.utc) - timedelta(days=1)
+    historical = [
+        {"device_id": LIGHT, "capability": "power", "value": state,
+         "observed_at": (now + timedelta(seconds=index)).isoformat(), "source": "fixture"}
+        for index, state in enumerate(("off", "on"))
+    ]
+    decision = client.post(
+        f"{url}/simulate", headers=ORIGIN, json={"observations": historical},
+    ).json()["decision"]
+    assert decision["triggered"] and decision["source"] == "fixture"
+    assert client.post(f"{url}/simulate", headers=ORIGIN).json()["decision"]["reason"] == "baseline"
+    updated = {**created.json(), "enabled": True}
+    assert client.put(url, headers=ORIGIN, json=updated).json()["revision"] == 2
+    assert client.put(url, headers=ORIGIN, json=updated).status_code == 409
+    assert client.get(f"{url}/runs").json() == []
+    assert client.delete(url, params={"revision": 2}).status_code == 403
+    assert client.delete(url, headers=ORIGIN, params={"revision": 1}).status_code == 409
+    assert client.delete(url, headers=ORIGIN, params={"revision": 2}).status_code == 204
+    assert client.post(f"{url}/simulate", headers=ORIGIN).status_code == 404
+    assert home["commands"] == []
+
+
+def test_purifier_uses_lan_for_supervision_and_handles_stale_ha(smart_home_client, monkeypatch):
+    client, home = smart_home_client
+    _automation_config()
+    stamp = datetime.now(timezone.utc) - timedelta(minutes=5)
+    home["mode"] = "Auto"
+    home["detail_states"] = {
+        "sensor.purifier_rpm": {"state": "944", "last_updated": stamp.isoformat()},
+    }
+    rule = client.post(AUTOMATIONS, headers=ORIGIN, json=_rule(purifier=True)).json()
+    url = f"{AUTOMATIONS}/test-rule"
+    decision = client.post(f"{url}/simulate", headers=ORIGIN).json()["decision"]
+    assert decision["reason"] == "stale_observation"
+    assert decision["source"] == "home_assistant"
+    assert decision["age_seconds"] >= 299
+    assert client.put(
+        url, headers=ORIGIN, json={**rule, "enabled": True},
+    ).json()["detail"] == "purifier_unattended_not_verified"
+    assert client.post(
+        f"{url}/supervise", headers=ORIGIN,
+    ).json()["detail"] == "automation_supervision_unsupported"
+    _automation_config(xiaomi=True)
+
+    async def read_xiaomi(config, directory):
+        assert config.xiaomi_id == 41 and directory == smart_home.CONFIG_DIR
+        return PurifierState(power=True, mode="auto", level=5, rpm=400)
+
+    monkeypatch.setattr(automation_gateway, "read_xiaomi", read_xiaomi)
+    assert client.post(
+        f"{url}/simulate", headers=ORIGIN,
+    ).json()["observations"][0]["value"] == 400
+    assert client.post(
+        f"{url}/supervise", headers=ORIGIN,
+    ).json()["detail"] == "automation_runner_unavailable"
+
+    class Engine:
+        async def stop_rule(self, rule_id):
+            assert rule_id == "test-rule"
+
+    monkeypatch.setattr(automation_runtime.runtime, "engine", Engine())
+    expires = client.post(f"{url}/supervise", headers=ORIGIN).json()["expires_at"]
+    assert expires and client.get(f"{url}/supervise").json()["expires_at"] == expires
+    assert client.post(f"{url}/supervise", headers=ORIGIN).status_code == 409
+    assert client.delete(f"{url}/supervise", headers=ORIGIN).status_code == 204
+    assert client.get(f"{url}/supervise").json()["expires_at"] is None
+    assert home["commands"] == []
+
+
+def test_purifier_automation_writes_to_the_configured_ha_entities(smart_home_client):
+    _, home = smart_home_client
+    _automation_config(xiaomi=True)
+    gateway = automation_gateway.DeviceGateway(smart_home.load_device_config())
+
+    async def command():
+        await gateway.set_purifier_level("switch.purifier", 14)
+        await gateway.set_purifier_mode("switch.purifier", "auto")
+
+    run(command())
+    assert home["commands"] == [
+        ("/api/services/number/set_value", {"entity_id": "number.level", "value": 14}),
+        ("/api/services/select/select_option", {"entity_id": "select.purifier", "option": "Auto"}),
+    ]
+
+
+def test_backend_executes_scene_with_no_browser_request(smart_home_client, monkeypatch):
+    client, home = smart_home_client
+    _automation_config()
+    created = client.post(AUTOMATIONS, headers=ORIGIN, json=_rule()).json()
+    url = f"{AUTOMATIONS}/test-rule"
+    assert client.put(url, headers=ORIGIN, json={**created, "enabled": True}).status_code == 200
+    runner = automation_runtime.AutomationRuntime()
+    monkeypatch.setattr(automation_runtime, "_SCAN_SECONDS", 0.01)
+
+    count = 0
+
+    async def sample(self, device_id, capability):
+        nonlocal count
+        count += 1
+        return Observation(
+            device_id=device_id, capability=capability, value="off" if count == 1 else "on",
+            source="fixture", observed_at=datetime.now(timezone.utc),
+        )
+
+    monkeypatch.setattr(automation_gateway.DeviceGateway, "sample", sample)
+
+    async def execute_without_requests():
+        task = asyncio.create_task(runner.run())
+        try:
+            async with asyncio.timeout(4):
+                while not home["commands"]:
+                    await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    run(execute_without_requests())
+    assert home["commands"] == [
+        ("/api/services/scene/apply", {"entities": {LIGHT: {"state": "on"}}}),
+    ]
+    assert client.get(f"{url}/runs").json()[0]["source"] == "fixture"

@@ -1236,7 +1236,8 @@ test("keeps activity hidden when the personal endpoint is disabled", async (t) =
       checked = true;
       return Response.json({ enabled: false });
     }
-    assert.ok(path.endsWith("/devices") || path.endsWith("/scenes"));
+    if (path.endsWith("/automations/capabilities")) return Response.json({ devices: [], scenes: [] });
+    assert.ok(path.endsWith("/devices") || path.endsWith("/automations"));
     return Response.json([]);
   });
   render(createElement(SmartHomePage));
@@ -1244,8 +1245,8 @@ test("keeps activity hidden when the personal endpoint is disabled", async (t) =
   assert.equal(checked, true);
   fireEvent.keyDown(screen.getByRole("tab", { name: "Urządzenia" }), { key: "End" });
   assert.equal(screen.queryByRole("tab", { name: "Aktywność użytkownika" }), null);
-  assert.equal(document.activeElement.getAttribute("id"), "smart-home-tab-scenes");
-  await screen.findByText("Brak skonfigurowanych scen.");
+  assert.equal(document.activeElement.getAttribute("id"), "smart-home-tab-automations");
+  await screen.findByText("Brak automatyzacji.");
 });
 
 function weatherFixture(day, period) {

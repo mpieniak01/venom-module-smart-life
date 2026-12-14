@@ -26,6 +26,10 @@ from venom_core.core.module_data_policy import (
 
 from ..home_store import SceneConflict, SceneNotFound, SceneStore, StoredScene
 from .activity import router as activity_router
+from .automation_gateway import PurifierAutomationConfig
+from .automation_runtime import manual_device_control
+from .automation_runtime import runtime as automation_runtime
+from .automations import router as automations_router
 from .camera_analysis import (
     CameraAnalysisConfig,
     CameraAnalysisView,
@@ -93,6 +97,7 @@ VACUUM_ACTIONS: dict[VacuumAction, tuple[int, set[str], set[str]]] = {
 class PurifierConfig(BaseModel):
     mode: SelectId
     sensors: dict[Metric, SensorId] = Field(default_factory=dict)
+    automation: PurifierAutomationConfig | None = None
 
 
 class DetailEntityConfig(BaseModel):
@@ -298,6 +303,7 @@ class EntitySnapshot:
     attributes: dict
     last_changed: str | None = None
     last_updated: str | None = None
+    last_reported: str | None = None
 
 
 class VacuumRequest(BaseModel):
@@ -444,6 +450,7 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.smart_life_camera_monitors = {}
     startup = asyncio.create_task(start_configured_home_assistant())
+    automation_task = asyncio.create_task(automation_runtime.run(), name="smart-home-automations")
     try:
         try:
             config, token = load_config()
@@ -472,9 +479,12 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
                     *(monitor.live.close() for monitor in monitors.values() if monitor.live),
                 )
     finally:
+        automation_task.cancel()
         startup.cancel()
         with suppress(asyncio.CancelledError):
             await startup
+        with suppress(asyncio.CancelledError):
+            await automation_task
 
 
 router = APIRouter(
@@ -485,6 +495,7 @@ router = APIRouter(
 )
 router.include_router(activity_router)
 router.include_router(weather_router)
+router.include_router(automations_router)
 
 
 def load_device_config() -> SmartHomeConfig:
@@ -558,6 +569,7 @@ async def read_snapshot(client: httpx.AsyncClient, entity_id: str) -> EntitySnap
                 attributes,
                 last_changed=optional_text(payload.get("last_changed")),
                 last_updated=optional_text(payload.get("last_updated")),
+                last_reported=optional_text(payload.get("last_reported")),
             )
     except (KeyError, ValueError, TypeError) as exc:
         raise HTTPException(502, detail="home_assistant_error") from exc
@@ -772,10 +784,14 @@ async def apply_power(
     domain = device.entity_id.split(".", 1)[0]
     if not device.power_control or domain not in {"light", "switch", "media_player"}:
         raise HTTPException(403, detail="power_not_allowed")
-    async with home_assistant_client(token) as client:
+    async with (
+        manual_device_control(device) as confirm_manual,
+        home_assistant_client(token) as client,
+    ):
         current = await read_device(client, device)
         state = observed_power_state(current)
         if state == target:
+            confirm_manual(False)
             return PowerResult(device=current, confirmed=True)
         if state not in {"on", "off"}:
             raise HTTPException(409, detail="device_unavailable")
@@ -788,9 +804,11 @@ async def apply_power(
             client, "POST", f"services/{domain}/turn_{target}",
             json={"entity_id": device.entity_id},
         )
-        return await confirm(
+        result = await confirm(
             client, device, lambda observed: observed_power_state(observed) == target,
         )
+        confirm_manual(result.confirmed)
+        return result
 
 
 @router.post("/devices/{entity_id}/vacuum")
@@ -971,26 +989,37 @@ async def set_purifier_mode(entity_id: str, request: ModeRequest) -> PowerResult
     return await apply_purifier_mode(device, token, request)
 
 
+async def select_purifier_mode(
+    client: httpx.AsyncClient, purifier: PurifierConfig, option: str,
+) -> None:
+    await query(
+        client, "POST", "services/select/select_option",
+        json={"entity_id": purifier.mode, "option": option},
+    )
+
+
 async def apply_purifier_mode(
     device: DeviceConfig, token: str, request: ModeRequest
 ) -> PowerResult:
     if device.purifier is None or not device.power_control:
         raise HTTPException(403, detail="power_not_allowed")
-    async with home_assistant_client(token) as client:
+    async with (
+        manual_device_control(device) as confirm_manual,
+        home_assistant_client(token) as client,
+    ):
         current = await read_device(client, device)
         if current.state != "on" or current.purifier is None or current.purifier.mode is None:
             raise HTTPException(409, detail="device_unavailable")
         if request.mode not in current.purifier.options:
             raise HTTPException(422, detail="purifier_mode_unsupported")
-        await query(
-            client, "POST", "services/select/select_option",
-            json={"entity_id": device.purifier.mode, "option": request.mode},
-        )
-        return await confirm(
+        await select_purifier_mode(client, device.purifier, request.mode)
+        result = await confirm(
             client, device,
             lambda observed: observed.purifier is not None
             and observed.purifier.mode == request.mode,
         )
+        confirm_manual(result.confirmed)
+        return result
 
 
 @router.post("/devices/{entity_id}/vacuum-mode")
