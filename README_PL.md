@@ -1,0 +1,62 @@
+# Venom Smart Life
+
+[English](README.md) · [Uruchomienie](#uruchomienie) · [Pełna instrukcja konfiguracji](docs/PL/CONFIGURATION.md)
+
+Otwórz `/smart-life` w Venomie, żeby sterować urządzeniami, sprawdzić aktywność i pogodę lub wybrać film. W Czacie 2.0 znajdziesz też **Pilot** pod adresem `/chat2/pilot`. Dostępność zakładek zależy od konfiguracji.
+
+Zrzuty pochodzą z lokalnej instalacji Venoma z 16 grudnia 2026 r. Wykresy aktywności pokazują dane przykładowe. Kliknij obraz, aby go powiększyć.
+
+## Smart Home
+
+[![Regulacja oświetlenia i pilot TV](docs/assets/home-pl.jpeg)](docs/assets/home-pl.jpeg)
+
+| Zakładka | Co możesz zrobić |
+| --- | --- |
+| **Urządzenia** | Ustaw światło, użyj pilota TV lub kliknij nazwę urządzenia, żeby zobaczyć szczegóły. Sterowanie kamerą i podgląd zależą od integracji. |
+| **Historia domu** | Wybierz urządzenie i okres 24 godzin lub 7 dni. Przerwy na wykresie oznaczają brak odczytów. |
+| **Sceny** | Zastosuj zapisane ustawienia kilku urządzeń lub uruchom scenę Home Assistanta. Zobacz [przykłady oświetlenia](examples/daily-lighting.venom.example.json). |
+| **Automatyzacje** | Sprawdź, co uruchomiło scenę i czy urządzenie potwierdziło zmianę. Nowe reguły są wyłączone. Po włączeniu działają także przy zamkniętym panelu. |
+
+**Oczyszczacz powietrza.** Włącz urządzenie i wybierz tryb **Ręczny**. W obsługiwanych modelach suwak ustawia poziom od 0 do 14. RPM pokazuje zmierzone obroty wentylatora. W historii sprawdzisz zmiany stężenia PM2.5.
+
+## Aktywność użytkownika
+
+[![Kroki i dystans przez siedem dni na danych przykładowych](docs/assets/activity-pl.jpeg)](docs/assets/activity-pl.jpeg)
+
+Wybierz zakres czasu i źródło. Porównaj dzienną liczbę kroków i dystans, a niżej sprawdź sen, tętno, SpO₂, kalorie i ukończone treningi. Filtr źródła pozwala oddzielić synchronizację telefonu od archiwum Mi Fitness. Zanim porównasz dzisiejszy wynik z pełną dobą, sprawdź godzinę ostatniego pomiaru.
+
+## Warunki zewnętrzne
+
+[![Pogoda i długość dnia na warszawskim Bemowie](docs/assets/weather-pl.jpeg)](docs/assets/weather-pl.jpeg)
+
+Na telefonie tę zakładkę znajdziesz pod nazwą **Pogoda**. Sprawdź pogodę i jakość powietrza według modeli Open-Meteo dla Warszawy-Bemowa. W **Historii** wybierz parametr i okres. W sekcji **Słońce i Księżyc** zmień datę, aby sprawdzić zachód słońca, zmierzch i złotą godzinę. Przycisk **Teraz** przywraca bieżącą datę.
+
+## Smart TV
+
+[![Pobieranie w tle i dzienne zapytania TMDB](docs/assets/smart-tv-pl.jpeg)](docs/assets/smart-tv-pl.jpeg)
+
+1. Otwórz `/smart-life?tab=smart-tv` i w **Ustawieniach** zapisz swoje platformy dostępne w Polsce. Opcjonalnie zaimportuj CSV z IMDb lub [Filmweb2Letterboxd](https://github.com/JSerwatka/Filmweb2Letterboxd).
+2. Przejrzyj **Dla Ciebie** i **Nowości**. Zapisz tytuł w sekcji **Moja lista** lub wyszukaj go w **Katalogu**. Pierwsza strona pokazuje do 18 tytułów. Licznik bazy obejmuje też pozycje spoza aktualnej oferty.
+3. Oznacz tytuł jako obejrzany, aby wykluczyć go z nowych propozycji. Opcjonalna ocena 1–10 aktualizuje rekomendacje lokalnie. Na preferencje aktorskie wpływają tylko ocenione przez Ciebie role. Oceny zmienisz lub usuniesz w **Historii**.
+4. **Oglądaj na TV** może otworzyć aplikację streamingową. Przejście do karty filmu wymaga zgodnego linku i pilota. W Titan OS może być konieczne wyszukanie tytułu w aplikacji.
+
+W **Katalogu** i **Ustawieniach** możesz wstrzymać pobieranie po bieżącej stronie i wznowić je nawet po restarcie. Porównaj nowe tytuły, zapytania i błędy z 7 lub 30 dni. Odczyty z pamięci podręcznej nie zwiększają licznika zapytań.
+
+## Uruchomienie
+
+Z katalogu głównego Venoma zainstaluj moduł w środowisku backendu.
+
+```bash
+git clone https://github.com/mpieniak01/venom-module-smart-life.git modules/venom-module-smart-life
+.venv/bin/python -m pip install -e ./modules/venom-module-smart-life
+```
+
+
+1. Do `API_OPTIONAL_MODULES` dopisz `manifest:/pełna/ścieżka/do/venom/modules/venom-module-smart-life/module.json`, podstawiając właściwą ścieżkę. W profilu frontendu ustaw `NEXT_PUBLIC_FEATURE_SMART_HOME=true`.
+2. Zapisz token Home Assistanta w `~/.config/venom/smart-home.token` z uprawnieniami `600`. Wskaż urządzenia w `~/.config/venom/smart-home.json`. Zobacz [przykłady konfiguracji](docs/PL/CONFIGURATION.md#włączenie-modułu).
+3. Dla aktywności ustaw `VENOM_SMART_HOME_ACTIVITY_ENABLED=1` w backendzie. Dla Smart TV wpisz [API Read Access Token z TMDB](https://www.themoviedb.org/settings/api) jako wartość `TMDB_READ_TOKEN` w lokalnym pliku `.env.dev` backendu bez prefiksu Bearer. Nie umieszczaj kluczy w publicznych zmiennych frontendu.
+4. Uruchom Venoma ponownie i otwórz `/smart-life`. Jeśli brakuje stanów urządzeń, sprawdź połączenie z Home Assistantem i uprawnienia tokenu, a następnie kliknij **Odśwież**.
+
+Dane o dostępności pochodzą z [JustWatch przez TMDB](https://developer.themoviedb.org/reference/movie-watch-providers).
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
