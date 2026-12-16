@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from venom_core.services.conversation_providers import ConversationContext
 
 from .activity_summary import summarize_activity
-from .api import activity, smart_home
+from .api import activity, smart_home, smart_tv
 from .conversation_devices import change_device, describe_device, matches_device, normalize
 
 _PREFIX = re.compile(r"^/dom(?:\s+|$)", re.IGNORECASE)
@@ -89,6 +89,8 @@ def _parse(text: str) -> tuple[bool, Command | None]:
 
 
 def _parse_command(text: str, *, question: bool) -> Command | None:
+    if text in {"smart tv", "co obejrzec", "co dzis obejrzec", "co warto dzisiaj obejrzec"}:
+        return Command("smart_tv")
     if watch := _WATCH.fullmatch(text):
         period = watch[1] or ""
         days = {"7 dni": "7d", "7d": "7d", "30 dni": "30d", "30d": "30d"}
@@ -123,6 +125,17 @@ async def _watch_summary(period: str) -> str:
 
 
 async def _handle_command(command: Command) -> str:
+    if command.kind == "smart_tv":
+        data = await asyncio.to_thread(smart_tv.state)
+        names = {p["id"]: p["name"] for p in data["providers"]}
+        picks = [
+            t["title"] + " (" + ", ".join(dict.fromkeys(
+                names.get(o["provider_id"], "VOD") for o in t["offers"]
+            )) + ")" for t in data["recommendations"]
+        ]
+        if not picks:
+            return "Brak propozycji. Sprawdź platformy i odśwież katalog w Smart TV."
+        return "Dla Ciebie w Smart TV\n" + "\n".join(picks)
     if command.kind == "watch":
         return await _watch_summary(command.value)
     if command.kind in {"catalog", "scenes"}:
@@ -168,7 +181,7 @@ class SmartLifeConversation:
             return True
         if command is None:
             return False
-        if command.kind in {"watch", "catalog", "scenes"}:
+        if command.kind in {"watch", "catalog", "scenes", "smart_tv"}:
             return True
         try:
             config = smart_home.load_device_config()

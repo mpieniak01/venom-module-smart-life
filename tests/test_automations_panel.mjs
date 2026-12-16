@@ -23,7 +23,8 @@ test("configures and supervises a disabled purifier rule without enabling unveri
     const method = request?.method ?? "GET";
     if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
-    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities") {
+    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
+      || path === api + "/smart-tv/capabilities") {
       return Response.json({ enabled: false });
     }
     if (path === api + "/automations/capabilities") return Response.json({ devices: [device], scenes: [] });
@@ -129,7 +130,8 @@ test("toggles a supported purifier rule using its saved revision", async (t) => 
     const method = request?.method ?? "GET";
     if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
-    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities") {
+    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
+      || path === api + "/smart-tv/capabilities") {
       return Response.json({ enabled: false });
     }
     if (path === api + "/automations/capabilities") return Response.json({ devices: [device], scenes: [] });
@@ -198,7 +200,8 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   t.mock.method(globalThis, "fetch", async (path) => {
     if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
-    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities") {
+    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
+      || path === api + "/smart-tv/capabilities") {
       return Response.json({ enabled: false });
     }
     requests.push(path);

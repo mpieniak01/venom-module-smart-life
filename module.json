@@ -16,7 +16,8 @@
         "home.sqlite3",
       "home.runner.sqlite3",
       "home.commands.sqlite3",
-        "de440s.bsp"
+        "de440s.bsp",
+        "smart_tv.sqlite3"
       ]
     }
   },

@@ -52,6 +52,8 @@ from .ha_startup import (
     start_home_assistant,
 )
 from .operator_access import is_same_origin_request
+from .smart_tv import monitor as monitor_smart_tv
+from .smart_tv import router as smart_tv_router
 from .weather import router as weather_router
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -454,6 +456,7 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.smart_life_camera_monitors = {}
     startup = asyncio.create_task(start_configured_home_assistant())
     automation_task = asyncio.create_task(automation_runtime.run(), name="smart-home-automations")
+    tv_task = asyncio.create_task(monitor_smart_tv(), name="smart-tv-catalog")
     try:
         try:
             config, token = load_config()
@@ -483,7 +486,10 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
                 )
     finally:
         automation_task.cancel()
+        tv_task.cancel()
         startup.cancel()
+        with suppress(asyncio.CancelledError):
+            await tv_task
         with suppress(asyncio.CancelledError):
             await startup
         with suppress(asyncio.CancelledError):
@@ -498,6 +504,7 @@ router = APIRouter(
 )
 router.include_router(activity_router)
 router.include_router(weather_router)
+router.include_router(smart_tv_router)
 router.include_router(automations_router)
 
 
