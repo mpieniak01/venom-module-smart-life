@@ -65,6 +65,9 @@ def smart_home_client(tmp_path, monkeypatch):
                     }[action]
                 elif data.get("entity_id") == "switch.outlet":
                     home["outlet_state"] = request.url.path.split("_")[-1]
+                elif request.url.path.endswith("/number/set_value"):
+                    states = home.setdefault("detail_states", {})
+                    states[data["entity_id"]] = {"state": str(data["value"])}
                 elif data.get("entity_id") == "select.vacuum":
                     home["detail_states"]["select.vacuum"]["state"] = data["option"]
                 elif request.url.path.endswith(("/media_player/turn_on", "/media_player/turn_off")):
@@ -783,9 +786,11 @@ def test_scene_definition_survives_change_of_transport_entity(smart_home_client)
 
 def test_live_stream_subscribes_only_to_configured_entities(smart_home_client, monkeypatch):
     client, _ = smart_home_client
+    _automation_config()
     async def changes(token, ids):
         assert token == "test-token"
         assert LIGHT in ids and "select.purifier" in ids and "sensor.purifier_filter" in ids
+        assert {"number.level", "sensor.purifier_rpm"} <= set(ids)
         assert "light.other" not in ids
         yield "event: ready\ndata: {}\n\n"
         yield "event: change\ndata: {}\n\n"
@@ -1008,6 +1013,55 @@ def _automation_config(*, xiaomi: bool = False, timer: bool = False):
             lan={"host": "192.168.10.20", "xiaomi_id": 41, "token_file": "purifier.token"},
         )
     path.write_text(json.dumps(config))
+
+
+def test_manual_purifier_speed_reads_and_writes_the_configured_level(smart_home_client):
+    client, home = smart_home_client
+    _automation_config()
+    home["detail_states"] = {
+        "number.level": {"state": "5.0"},
+        "sensor.purifier_rpm": {"state": "948"},
+    }
+
+    def speed():
+        return client.get(ROOT).json()[2]["purifier"]["speed"]
+
+    assert speed() == {"level": 5, "min": 0, "max": 14, "rpm": 948}
+    url = f"{ROOT}/switch.purifier/purifier-level"
+    result = client.post(url, headers=ORIGIN, json={"level": 0})
+    assert result.status_code == 200 and result.json()["confirmed"] is True
+    assert result.json()["device"]["purifier"]["speed"]["level"] == 0
+    assert home["commands"] == [
+        ("/api/services/number/set_value", {"entity_id": "number.level", "value": 0}),
+    ]
+
+    home["detail_states"]["number.level"]["state"] = "unavailable"
+    home["detail_states"]["sensor.purifier_rpm"]["state"] = "-1"
+    assert speed() == {"level": None, "min": 0, "max": 14, "rpm": None}
+    home["detail_states"]["number.level"]["state"] = "15"
+    assert speed()["level"] is None
+
+
+def test_manual_purifier_speed_rejects_unsupported_controls_and_modes(smart_home_client):
+    client, home = smart_home_client
+    url = f"{ROOT}/switch.purifier/purifier-level"
+
+    def post(level):
+        return client.post(url, headers=ORIGIN, json={"level": level})
+
+    assert post(5).json()["detail"] == "purifier_level_unsupported"
+    _automation_config()
+    for level in (-1, 15, "5", True, 5.5):
+        assert post(level).status_code == 422
+    for mode in ("Auto", "Sleep", "unavailable"):
+        home["mode"] = mode
+        assert post(5).json()["detail"] == "purifier_not_in_manual"
+    home["mode"] = "Manual"
+    home["detail_states"] = {"switch.purifier": {"state": "off"}}
+    assert post(5).status_code == 409
+    forbidden = client.post(f"{ROOT}/{LIGHT}/purifier-level", headers=ORIGIN, json={"level": 5})
+    assert forbidden.status_code == 403
+    assert not home["commands"]
 
 
 def _rule(*, purifier: bool = False):

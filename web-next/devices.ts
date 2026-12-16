@@ -40,6 +40,7 @@ export type Device = {
   purifier?: {
     mode: string | null;
     options: string[];
+    speed?: { level: number | null; min: number; max: number; rpm: number | null } | null;
     measurements: Partial<Record<Metric, { state: string; unit: string | null }>>;
   } | null;
 };
@@ -59,6 +60,7 @@ export type DeviceCommand =
   | { endpoint: "power"; data: { state: "on" | "off" } }
   | { endpoint: "light"; data: LightSetting }
   | { endpoint: "purifier-mode" | "vacuum-mode"; data: { mode: string } }
+  | { endpoint: "purifier-level"; data: { level: number } }
   | { endpoint: "vacuum"; data: { action: VacuumAction } }
   | { endpoint: "television"; data: TelevisionCommand };
 
@@ -96,6 +98,7 @@ export const detailsCopy = {
     day: "24 godziny", week: "7 dni", reading: "Pobieram historię…", empty: "Brak zapisów w tym okresie.",
     failed: "Nie udało się odczytać historii.", choose: "Wybierz urządzenie.", time: "Czas",
     value: "Wartość", measure: "Pomiar", state: "Stan", mode: "Tryb pracy", customColor: "Własny kolor", cameraStatus: "Praca kamery",
+    purifierSpeed: { level: "Poziom nawiewu", rpm: "Aktualne obroty", unit: "obr./min" },
     brightness: "Jasność", color: "Kolor", temperature: "Temperatura barwowa", unavailable: "Niedostępne",
     pending: "Zmiana w toku…", chart: "Trend PM2.5", lightActivity: "Aktywność światła", retry: "Ponów",
     metrics: { pm25: "PM2.5", filter_life: "Pozostało filtra",
@@ -135,6 +138,7 @@ export const detailsCopy = {
     day: "24 hours", week: "7 days", reading: "Loading history…", empty: "No records in this range.",
     failed: "History could not be loaded.", choose: "Choose a device.", time: "Time",
     value: "Value", measure: "Reading", state: "State", mode: "Mode", customColor: "Custom color", cameraStatus: "Camera operation",
+    purifierSpeed: { level: "Fan level", rpm: "Current fan speed", unit: "rpm" },
     brightness: "Brightness", color: "Color", temperature: "Color temperature", unavailable: "Unavailable",
     pending: "Applying…", chart: "PM2.5 trend", lightActivity: "Light activity", retry: "Retry",
     metrics: { pm25: "PM2.5", filter_life: "Filter life",
@@ -172,6 +176,7 @@ export const detailsCopy = {
     day: "24 Stunden", week: "7 Tage", reading: "Verlauf wird geladen…", empty: "Keine Einträge im Zeitraum.",
     failed: "Der Verlauf konnte nicht geladen werden.", choose: "Gerät auswählen.", time: "Zeit",
     value: "Wert", measure: "Messwert", state: "Zustand", mode: "Modus", customColor: "Eigene Farbe", cameraStatus: "Kamerabetrieb",
+    purifierSpeed: { level: "Lüfterstufe", rpm: "Aktuelle Drehzahl", unit: "U/min" },
     brightness: "Helligkeit", color: "Farbe", temperature: "Farbtemperatur", unavailable: "Nicht verfügbar",
     pending: "Wird angewendet…", chart: "PM2.5-Verlauf", lightActivity: "Lichtaktivität", retry: "Erneut versuchen",
     metrics: { pm25: "PM2.5", filter_life: "Filterlebensdauer",

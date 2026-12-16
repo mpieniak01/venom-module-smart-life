@@ -778,7 +778,8 @@ export default function SmartHomePage() {
                     {device.vacuum_mode && <VacuumMode device={device} disabled={controlDisabled} copy={details}
                       submit={command => submit(device, command)} />}
                     {device.purifier && (
-                      <PurifierDetails purifier={device.purifier} copy={details} reachable={!issue}
+                      <PurifierDetails purifier={device.purifier} name={device.name} copy={details} reachable={!issue}
+                        showSpeed={!issue && device.state === "on" && device.power_control}
                         disabled={controlDisabled || device.state !== "on"}
                         submit={command => submit(device, command)} />
                     )}

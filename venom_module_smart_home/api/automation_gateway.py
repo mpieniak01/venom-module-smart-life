@@ -10,7 +10,13 @@ import httpx
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..automation_models import Mode, Observation, PurifierState
+from ..automation_models import (
+    PURIFIER_LEVEL_MAX,
+    PURIFIER_LEVEL_MIN,
+    Mode,
+    Observation,
+    PurifierState,
+)
 from ..xiaomi_lan import LanUnavailable, XiaomiLanConfig, read_xiaomi
 
 if TYPE_CHECKING:
@@ -199,14 +205,11 @@ class DeviceGateway:
     async def set_purifier_level(self, device_id: str, level: int) -> None:
         self.home.require_device_control()
         device, purifier = self.purifier_config(device_id)
-        if not can_supervise(device) or not 0 <= level <= 14:
+        if not can_supervise(device) or not PURIFIER_LEVEL_MIN <= level <= PURIFIER_LEVEL_MAX:
             raise HTTPException(422, detail="unsupported_purifier")
         assert purifier.automation and purifier.automation.favorite_level
         async with self.home.home_assistant_client(self.home.load_token()) as client:
-            await self.home.query(
-                client, "POST", "services/number/set_value",
-                json={"entity_id": purifier.automation.favorite_level, "value": level},
-            )
+            await self.home.write_purifier_level(client, purifier.automation.favorite_level, level)
 
     async def set_purifier_mode(self, device_id: str, mode: Mode) -> None:
         self.home.require_device_control()
