@@ -1,6 +1,6 @@
 "use client";
 
-import { House, Pause, Pipette, Play, Square, Sun, Thermometer } from "lucide-react";
+import { Fan, House, Pause, Pipette, Play, Square, Sun, Thermometer } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { SelectMenu } from "@/components/ui/select-menu";
@@ -15,15 +15,28 @@ type TouchGesture = { id: number; x: number; y: number; startValue: number; thum
 const gestureThreshold = 8;
 const thumbRadius = 10;
 
-function RangeField({ icon, label, name, value, display, min, max, gradient, onChange }: {
+function RangeField({ icon, label, name, value, display, min, max, gradient, onChange, onCommit }: {
   icon: ReactNode; label: string; name: string; value: number; display: string;
   min: number; max: number; gradient?: boolean; onChange: (value: number) => void;
+  onCommit?: (value: number | null) => void;
 }) {
   const fill = max > min ? (value - min) / (max - min) * 100 : 0;
   const touch = useRef<TouchGesture | null>(null);
+  const drag = useRef<{ id: number; value: number | null } | null>(null);
 
-  function startTouch(event: PointerEvent<HTMLInputElement>) {
-    if (event.pointerType !== "touch" || !event.isPrimary) return;
+  function update(value: number) {
+    onChange(value);
+    if (drag.current) drag.current.value = value;
+    else onCommit?.(value);
+  }
+
+  function startPointer(event: PointerEvent<HTMLInputElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    if (onCommit) {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+      drag.current = { id: event.pointerId, value: null };
+    }
+    if (event.pointerType !== "touch") return;
     event.preventDefault();
     const thumbSize = Number.parseFloat(window.getComputedStyle(event.currentTarget).getPropertyValue("--smart-home-range-thumb-size"));
     touch.current = {
@@ -47,11 +60,15 @@ function RangeField({ icon, label, name, value, display, min, max, gradient, onC
     const distance = event.clientX - gesture.x;
     const trackWidth = Math.max(1, width - 2 * gesture.thumbRadius);
     const level = Math.min(max, Math.max(min, Math.round(gesture.startValue + distance * (max - min) / trackWidth)));
-    if (level !== value) onChange(level);
+    if (level !== value) update(level);
   }
 
-  function endTouch(event: PointerEvent<HTMLInputElement>) {
+  function endPointer(event: PointerEvent<HTMLInputElement>) {
     if (touch.current?.id === event.pointerId) touch.current = null;
+    if (drag.current?.id !== event.pointerId) return;
+    const { value } = drag.current;
+    drag.current = null;
+    onCommit?.(event.type === "pointerup" ? value : null);
   }
 
   return (
@@ -71,10 +88,10 @@ function RangeField({ icon, label, name, value, display, min, max, gradient, onC
           className="relative w-full cursor-pointer appearance-none rounded-md bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400 disabled:cursor-not-allowed
             [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow
             [&::-moz-range-thumb]:h-5 [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-white"
-          onPointerDown={startTouch} onPointerMove={moveTouch}
-          onPointerUp={endTouch} onPointerCancel={endTouch} onLostPointerCapture={endTouch}
+          onPointerDown={startPointer} onPointerMove={moveTouch}
+          onPointerUp={endPointer} onPointerCancel={endPointer} onLostPointerCapture={endPointer}
           onChange={event => {
-            if (!touch.current) onChange(event.currentTarget.valueAsNumber);
+            if (!touch.current) update(event.currentTarget.valueAsNumber);
           }} />
       </span>
     </div>
@@ -182,8 +199,41 @@ export function LightDetails({ light, name, devices, disabled, busy, copy, submi
   );
 }
 
-export function PurifierDetails({ purifier, disabled, reachable, copy, submit }: {
-  purifier: NonNullable<Device["purifier"]>; disabled: boolean; reachable: boolean;
+type Purifier = NonNullable<Device["purifier"]>;
+
+function PurifierSpeed({ speed, name, disabled, copy, submit }: {
+  speed: NonNullable<Purifier["speed"]>; name: string; disabled: boolean;
+  copy: DetailsCopy; submit: Submit;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const level = draft ?? speed.level;
+  const labels = copy.purifierSpeed;
+
+  async function commit(value: number | null) {
+    if (!disabled && value !== null && value !== speed.level) {
+      await submit({ endpoint: "purifier-level", data: { level: value } });
+    }
+    setDraft(null);
+  }
+
+  return (
+    <fieldset disabled={disabled} className="space-y-1 rounded-xl border border-theme bg-theme-overlay px-3 pt-2 disabled:opacity-60">
+      <RangeField icon={<Fan className="size-4 text-sky-400" aria-hidden />} label={labels.level} name={name}
+        min={speed.min} max={speed.max} value={level ?? speed.min}
+        display={level === null ? copy.unavailable : `${level} / ${speed.max}`}
+        onChange={setDraft} onCommit={value => void commit(value)} />
+      {speed.rpm != null && (
+        <dl className="flex items-center justify-between gap-2 pb-2 text-sm text-theme-secondary">
+          <dt>{labels.rpm}</dt>
+          <dd className="font-medium tabular-nums text-theme-primary">{speed.rpm} {labels.unit}</dd>
+        </dl>
+      )}
+    </fieldset>
+  );
+}
+
+export function PurifierDetails({ purifier, name, disabled, reachable, showSpeed, copy, submit }: {
+  purifier: Purifier; name: string; disabled: boolean; reachable: boolean; showSpeed: boolean;
   copy: DetailsCopy; submit: Submit;
 }) {
   return (
@@ -207,6 +257,9 @@ export function PurifierDetails({ purifier, disabled, reachable, copy, submit }:
             options={purifier.options.map(mode => ({ value: mode, label: displayMode(mode, copy) }))}
             onChange={mode => void submit({ endpoint: "purifier-mode", data: { mode } })} />
         </div>
+      )}
+      {showSpeed && purifier.mode?.toLowerCase() === "manual" && purifier.speed && (
+        <PurifierSpeed speed={purifier.speed} name={name} disabled={disabled} copy={copy} submit={submit} />
       )}
     </div>
   );

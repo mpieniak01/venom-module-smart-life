@@ -24,9 +24,10 @@ from venom_core.core.module_data_policy import (
     resolve_module_state_path,
 )
 
+from ..automation_models import PURIFIER_LEVEL_MAX, PURIFIER_LEVEL_MIN, Level
 from ..home_store import SceneConflict, SceneNotFound, SceneStore, StoredScene
 from .activity import router as activity_router
-from .automation_gateway import PurifierAutomationConfig
+from .automation_gateway import NumberId, PurifierAutomationConfig
 from .automation_runtime import manual_device_control
 from .automation_runtime import runtime as automation_runtime
 from .automations import router as automations_router
@@ -251,8 +252,16 @@ class SelectState(BaseModel):
     options: list[str]
 
 
+class PurifierSpeed(BaseModel):
+    level: Level | None
+    min: int = PURIFIER_LEVEL_MIN
+    max: int = PURIFIER_LEVEL_MAX
+    rpm: int | None = None
+
+
 class PurifierState(SelectState):
     measurements: dict[Metric, Measurement]
+    speed: PurifierSpeed | None = None
 
 
 class TelevisionPower(BaseModel):
@@ -356,6 +365,11 @@ LightRequest = (
 
 class ModeRequest(BaseModel):
     mode: Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class PurifierLevelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    level: Level = Field(strict=True)
 
 
 class TelevisionCommand(BaseModel):
@@ -632,14 +646,39 @@ def select_state(state: str, attributes: dict) -> SelectState:
     )
 
 
+def read_integer_state(state: str) -> int | None:
+    try:
+        value = float(state)
+    except ValueError:
+        return None
+    return int(value) if value.is_integer() else None
+
+
+async def read_purifier_speed(
+    client: httpx.AsyncClient, config: PurifierAutomationConfig | None,
+) -> PurifierSpeed | None:
+    if config is None or config.favorite_level is None:
+        return None
+    readings = await asyncio.gather(
+        *(read_entity(client, entity) for entity in (config.favorite_level, config.rpm) if entity),
+    )
+    level = read_integer_state(readings[0][0])
+    rpm = read_integer_state(readings[1][0]) if config.rpm else None
+    if level is not None and not PURIFIER_LEVEL_MIN <= level <= PURIFIER_LEVEL_MAX:
+        level = None
+    return PurifierSpeed(level=level, rpm=rpm if rpm is not None and rpm >= 0 else None)
+
+
 async def read_purifier(client: httpx.AsyncClient, purifier: PurifierConfig) -> PurifierState:
-    mode_result, *values = await asyncio.gather(
+    mode_result, speed, *values = await asyncio.gather(
         read_entity(client, purifier.mode),
+        read_purifier_speed(client, purifier.automation),
         *(read_entity(client, entity_id) for entity_id in purifier.sensors.values()),
     )
     mode, attributes = mode_result
     return PurifierState(
         **select_state(mode, attributes).model_dump(),
+        speed=speed,
         measurements={
             metric: Measurement(state=state, unit=attrs.get("unit_of_measurement"))
             for metric, (state, attrs) in zip(purifier.sensors, values, strict=True)
@@ -1037,6 +1076,49 @@ async def apply_purifier_mode(
         return result
 
 
+async def write_purifier_level(client: httpx.AsyncClient, entity_id: NumberId, level: int) -> None:
+    await query(
+        client, "POST", "services/number/set_value",
+        json={"entity_id": entity_id, "value": level},
+    )
+
+
+def purifier_is_manual(device: DeviceState) -> bool:
+    return (
+        device.state == "on"
+        and device.purifier is not None
+        and (device.purifier.mode or "").casefold() == "manual"
+    )
+
+
+@router.post("/devices/{entity_id}/purifier-level")
+async def set_purifier_level(entity_id: str, request: PurifierLevelRequest) -> PowerResult:
+    config, token = load_config()
+    device = configured_device(config, entity_id)
+    if device.purifier is None or not device.power_control:
+        raise HTTPException(403, detail="power_not_allowed")
+    options = device.purifier.automation
+    if options is None or options.favorite_level is None:
+        raise HTTPException(422, detail="purifier_level_unsupported")
+
+    async with (
+        manual_device_control(device) as confirm_manual,
+        home_assistant_client(token) as client,
+    ):
+        current = await read_device(client, device)
+        if not purifier_is_manual(current):
+            raise HTTPException(409, detail="purifier_not_in_manual")
+        await write_purifier_level(client, options.favorite_level, request.level)
+        result = await confirm(
+            client, device, lambda observed: purifier_is_manual(observed)
+            and observed.purifier is not None
+            and observed.purifier.speed is not None
+            and observed.purifier.speed.level == request.level,
+        )
+        confirm_manual(result.confirmed)
+        return result
+
+
 @router.post("/devices/{entity_id}/vacuum-mode")
 async def set_vacuum_mode(entity_id: str, request: ModeRequest) -> PowerResult:
     config, token = load_config()
@@ -1419,6 +1501,8 @@ async def events() -> StreamingResponse:
         if device.purifier:
             entities.add(device.purifier.mode)
             entities.update(device.purifier.sensors.values())
+            if options := device.purifier.automation:
+                entities.update(filter(None, (options.favorite_level, options.rpm)))
         if device.vacuum_mode:
             entities.add(device.vacuum_mode)
         if device.television:

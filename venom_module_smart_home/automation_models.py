@@ -22,7 +22,9 @@ RuleId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
 SceneKey = Annotated[str, Field(pattern=r"^[a-z0-9_]{1,60}$")]
 Capability = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.]{0,63}$")]
 Scalar = Annotated[str, Field(max_length=128)] | StrictBool | StrictInt | FiniteFloat
-Level = Annotated[int, Field(ge=0, le=14)]
+PURIFIER_LEVEL_MIN = 0
+PURIFIER_LEVEL_MAX = 14
+Level = Annotated[int, Field(ge=PURIFIER_LEVEL_MIN, le=PURIFIER_LEVEL_MAX)]
 Mode = Literal["auto", "manual", "sleep"]
 RunStatus = Literal[
     "pending", "applying", "boosting", "restoring", "succeeded", "cancelled", "failed"
