@@ -111,7 +111,20 @@ async def monitor():
             )
             target = path()
             if target.is_file():
-                job = await asyncio.to_thread(jobs.claim, target, None, scheduled=True)
+                claim = asyncio.create_task(
+                    asyncio.to_thread(jobs.claim, target, None, scheduled=True)
+                )
+                try:
+                    job = await asyncio.shield(claim)
+                except asyncio.CancelledError:
+                    # Cancellation cannot stop a SQLite transaction in a worker thread.
+                    job = await claim
+                    if job:
+                        with store.database(target, write=True) as db:
+                            if store.get(db, "job") == job:
+                                store.put(db, "busy_until", 0)
+                                store.put(db, "job", None)
+                    raise
                 if job:
                     await jobs.run(target, key, job)
                 else:
@@ -174,6 +187,9 @@ def subscriptions(data: Platforms, tasks: BackgroundTasks):
         store.put(db, "providers_at", store.get(db, "providers_at", store.get(db, "sync", 0)))
         store.put(db, "subscriptions", list(dict.fromkeys(data.ids)))
         store.put(db, "sync", 0)
+        store.put(db, "changes_since", 0)
+        store.put(db, "sync_failed", False)
+        store.put(db, "sync_retry", 0)
         store.put(db, "crawl", {})
         jobs.queue_rank(db, target, tasks)
     return {"ok": True}
@@ -264,33 +280,42 @@ def upload(data: ImportFile, tasks: BackgroundTasks):
 @router.post("/search")
 async def search(data: Search, tasks: BackgroundTasks):
     target = path()
-    cached = store.snapshot(target)["catalog"]
-    local = [
-        t
-        for t in cached
-        if data.q.casefold() in (t["title"] + " " + t.get("original_title", "")).casefold()
-    ]
+    def matches(t):
+        return data.q.casefold() in (t["title"] + " " + t.get("original_title", "")).casefold()
+
     if not os.getenv("TMDB_READ_TOKEN"):
-        return local
+        return [t for t in store.snapshot(target)["catalog"] if matches(t)]
     with store.database(target, write=True) as db:
         epoch = store.get(db, "epoch", 0)
+    withdrawn = set()
     try:
         async with TMDB(token(), cache=CatalogCache(target, epoch)) as client:
-            results = await client.search(data.q)
-            titles = await jobs.hydrate(client, [r["id"] for r in results])
+            keys = [r["id"] for r in await client.search(data.q)]
+            with store.database(target) as db:
+                versions = store.title_versions(db, keys)
+            titles = await jobs.hydrate(client, keys, withdrawn=withdrawn)
     except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        with store.database(target) as db:
+            if epoch != store.get(db, "epoch", 0):
+                return []
+            local = [t for t in store.library(db) if t["available"] and matches(t)
+                     and t["id"] not in withdrawn]
         if local:
             return local
         raise HTTPException(502, "tmdb_search_failed") from exc
     with store.database(target, write=True) as db:
         if epoch != store.get(db, "epoch", 0):
             return []
-        fresh = [t for t in titles if not isinstance(t, store.CachedTitle)]
-        if fresh:
+        removed = [key for key in withdrawn if store.unchanged(db, versions, key)]
+        jobs.withdraw_offers(db, removed)
+        fresh = [t for t in titles if not isinstance(t, store.CachedTitle)
+                 and store.unchanged(db, versions, t["id"])]
+        if fresh or removed:
             for t in fresh:
                 store.save(db, t)
             jobs.queue_rank(db, target, tasks)
         catalog = {t["id"]: t for t in store.library(db) if t["available"]}
+    local = [t for t in catalog.values() if matches(t)]
     return [
         catalog[key] for key in dict.fromkeys(t["id"] for t in titles + local) if key in catalog
     ]
@@ -336,6 +361,7 @@ async def play(data: Play):
     target = path()
     with store.database(target, write=True) as db:
         active_provider(db, data)
+        epoch = store.get(db, "epoch", 0)
         if not db.execute("SELECT 1 FROM titles WHERE id=?", (data.id,)).fetchone():
             raise HTTPException(404, "title_missing")
     try:
@@ -346,6 +372,8 @@ async def play(data: Play):
         raise HTTPException(502, "tmdb_check_failed") from exc
     await streaming.supplement([title])
     with store.database(target, write=True) as db:
+        if epoch != store.get(db, "epoch", 0):
+            raise HTTPException(409, "profile_changed")
         name = active_provider(db, data)
         store.save(db, title)
     offer = next(

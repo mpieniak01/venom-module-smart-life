@@ -11,7 +11,18 @@ from fastapi import HTTPException
 
 from . import engine, streaming
 from .cache import CatalogCache
-from .store import DAY, CachedTitle, database, get, library, put, save, update
+from .store import (
+    DAY,
+    CachedTitle,
+    database,
+    get,
+    library,
+    put,
+    save,
+    title_versions,
+    unchanged,
+    update,
+)
 from .tmdb import TMDB
 
 log = logging.getLogger(__name__)
@@ -65,11 +76,24 @@ def claim(path, rows, *, scheduled=False):
     return job
 
 
-async def hydrate(client, ids, *, withdrawn=None):
+class _LeaseLost(Exception):
+    """The job was superseded or its profile was removed."""
+
+
+def _renew(path, job):
+    with database(path, write=True) as db:
+        if get(db, "job") != job:
+            raise _LeaseLost
+        put(db, "busy_until", time.time() + 300)
+
+
+async def hydrate(client, ids, *, withdrawn=None, progress=None):
     """Skip individual incomplete results without treating a data gap as removal."""
     output = []
     error = None
-    for key in dict.fromkeys(ids):
+    for index, key in enumerate(dict.fromkeys(ids)):
+        if progress and index % 5 == 0:
+            progress()
         try:
             output.append(await client.details(key))
             continue
@@ -111,7 +135,7 @@ async def refresh(client, path, job):
             }
             for key, raw in db.execute("SELECT id,json_extract(data,'$.offers') FROM titles")
         }
-        last = get(db, "sync", 0)
+        last = get(db, "changes_since", get(db, "sync", 0))
         since = max(last or started - DAY, started - 30 * DAY)
         additions = {k: v for k, v in get(db, "additions", {}).items() if v > started - 7 * DAY}
         seen = {
@@ -130,23 +154,35 @@ async def refresh(client, path, job):
     if not providers or started - providers_at >= 7 * DAY:
         providers = await client.providers()
         providers_at = started
+    _renew(path, job)
     popular = await client.discover(ids)
     # Search deeper for users who have already seen the popular first page.
     for page in range(2, 6):
         if not popular or len([t for t in popular if t["id"] not in seen]) >= 20:
             break
+        _renew(path, job)
         more = await client.discover(ids, page=page)
         if not more:
             break
         popular.extend(more)
     popular = [t for t in popular if t["id"] not in seen][:40]
+    _renew(path, job)
     recent = await client.discover(ids, new=True)
-    changed, added = await streaming.changes(ids, since, previous)
+    try:
+        changed, added = await streaming.changes(ids, since, previous)
+        checkpoint = started
+    except streaming.IncompleteFeed as exc:
+        changed, added = exc.pending, exc.new
+        checkpoint = since
+        log.warning("Incomplete Smart TV feed, preserving the previous checkpoint")
     requested = [t["id"] for t in popular + recent[:20]] + (revisit if ids else []) + changed
     client.cache.changed.update(changed)
     missing = set()
-    titles = await hydrate(client, requested, withdrawn=missing)
+    with database(path) as db:
+        versions = title_versions(db, requested)
+    titles = await hydrate(client, requested, withdrawn=missing, progress=lambda: _renew(path, job))
     if ids:
+        _renew(path, job)
         await streaming.supplement(
             [
                 t
@@ -162,6 +198,8 @@ async def refresh(client, path, job):
             return
         put(db, "providers", providers)
         put(db, "providers_at", providers_at)
+        missing = {key for key in missing if unchanged(db, versions, key)}
+        titles = [t for t in titles if unchanged(db, versions, t["id"])]
         withdraw_offers(db, missing)
         for key in missing:
             additions.pop(key, None)
@@ -182,7 +220,9 @@ async def refresh(client, path, job):
         put(db, "additions", additions)
         premieres.update(additions)
         put(db, "premieres", sorted(premieres))
+        put(db, "changes_since", checkpoint)
         put(db, "sync", started)
+        put(db, "sync_failed", False)
         put(db, "sync_retry", 0)
         for t in titles:
             save(db, t)
@@ -215,7 +255,8 @@ async def ingest(client, path, job, rows):
 
 
 async def run(path, token, job, rows=None):
-    failed = False
+    # Cleanup must also cover interrupted imports and failed SQLite commits.
+    failed = True
     try:
         with database(path) as db:
             if get(db, "job") != job:
@@ -226,8 +267,10 @@ async def run(path, token, job, rows=None):
                 await ingest(client, path, job, rows)
             else:
                 await refresh(client, path, job)
+        failed = False
+    except _LeaseLost:
+        return
     except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        failed = True
         log.warning("Smart TV update failed (%s)", type(exc).__name__)
     finally:
         with database(path, write=True) as db:
@@ -236,9 +279,11 @@ async def run(path, token, job, rows=None):
             else:
                 if failed:
                     if rows:
-                        put(db, "import_result", dict(get(db, "import_result"), failed=True))
+                        result = get(db, "import_result")
+                        if result["matched"] + len(result["unmatched"]) < result["total"]:
+                            put(db, "import_result", dict(result, failed=True))
                     else:
-                        put(db, "sync", 0)
+                        put(db, "sync_failed", True)
                         put(db, "sync_retry", time.time() + 3600)
                 put(db, "busy_until", 0)
                 revision = uuid4().hex

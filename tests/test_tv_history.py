@@ -30,7 +30,9 @@ def test_daily_history_warsaw_and_retention(tmp_path, monkeypatch):
     assert history[-1]["errors"] == 2 and history[-1]["limited"] == 1
 
 
-def test_count_network_failure_once(tmp_path):
+def test_count_network_failure_once(tmp_path, monkeypatch):
+    day = store.today()
+    monkeypatch.setattr(store, "today", lambda: day)
     path = tmp_path / "tv.db"
     api = tmdb.TMDB("fake")
     api.usage_path = path

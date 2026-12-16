@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 
 const require = createRequire(import.meta.url);
@@ -107,6 +107,7 @@ test("confirmation required to delete the profile", async t => {
   t.mock.method(window, "confirm", () => false);
   mount(t, library(), (...args) => { calls.push(args); });
   fireEvent.click(await screen.findByText("Ustawienia"));
+  await screen.findByText("Wstrzymaj pobieranie");
   fireEvent.click(screen.getByText("Usuń profil"));
   assert.deepEqual(calls, []);
 });
@@ -233,6 +234,61 @@ test("catalog requests the next page only on demand", async t => {
   assert.equal(screen.queryByText("Pokaż więcej"), null);
 });
 
+
+function capturePoll(t, delay) {
+  const timer = window.setTimeout;
+  let poll;
+  t.mock.method(window, "setTimeout", (callback, ms, ...args) => {
+    if (ms === delay) poll = callback;
+    return timer(callback, ms, ...args);
+  });
+  return () => act(async () => poll());
+}
+
+test("the idle library polls for new crawler recommendations without starting a sync", async t => {
+  const data = library();
+  const calls = [];
+  const poll = capturePoll(t, 15000);
+  mount(t, data, (...args) => { calls.push(args); });
+  await screen.findByText("Devs");
+  data.recommendations = [{ ...data.catalog[0], id: "tv-9", title: "New recommendation" }];
+  await poll();
+  assert.ok(screen.getByText("New recommendation"));
+  assert.deepEqual(calls, []);
+});
+
+test("polling and editing rebuild expanded pages from fresh cursors and drop expired offers", async t => {
+  const data = library();
+  data.updating = true;
+  data.cursor = 30;
+  data.catalog = Array.from({ length: 18 }, (_, i) =>
+    ({ ...data.catalog[0], id: "tv-" + (100 + i), title: "Series " + i }));
+  const poll = capturePoll(t, 2000);
+  const pages = [];
+  mount(t, data, (method, path) => {
+    if (method === "PATCH") {
+      data.cursor = 25;
+      data.catalog[0].title = "Updated after edit";
+      return {};
+    }
+    pages.push(path);
+    return { cursor: null, catalog: [{ ...data.catalog[0], id: "tv-1", title: "Page " + data.cursor }] };
+  });
+  fireEvent.click(await screen.findByText("Katalog"));
+  fireEvent.click(await screen.findByText("Pokaż więcej"));
+  await screen.findByText("Page 30");
+  data.updating = false;
+  data.cursor = 28;
+  data.catalog[0].title = "Updated after sync";
+  await poll();
+  assert.ok(!screen.queryByText("Page 30"));
+  assert.ok(screen.getByText("Updated after sync"));
+  fireEvent.click(within(screen.getByRole("article", { name: "Page 28" })).getByText("Dodaj do listy"));
+  await screen.findByText("Updated after edit");
+  assert.ok(!screen.queryByText("Page 28"));
+  assert.ok(screen.getByText("Page 25"));
+  assert.deepEqual(pages, [30, 28, 25].map(n => "catalog?before=" + n));
+});
 
 test("optional cast rating only submits the selected actor", async t => {
   const data = library();

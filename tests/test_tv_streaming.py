@@ -226,6 +226,7 @@ def test_scene_failure_does_not_repeat_or_undo_tv_launch(tv, monkeypatch):
         }
     assert home.query.await_count == 2
     home.apply_tv.assert_not_awaited()
+    home.apply_power.assert_not_awaited()
 
 
 def test_pl_changes_feed_pagination_and_fallback(monkeypatch):
@@ -260,4 +261,26 @@ def test_pl_changes_feed_pagination_and_fallback(monkeypatch):
     assert ids == ["tv-1", "tv-2", "tv-3", "movie-900", "tv-4"]
     assert new == {"tv-3", "tv-4", "movie-900"}
     assert calls == ["removed", "updated", "new", "new"]
-    assert run(streaming.changes([8], 100, {})) == ([], set())
+    with pytest.raises(streaming.IncompleteFeed) as error:
+        run(streaming.changes([8], 100, {}))
+    assert error.value.pending == [] and not error.value.new
+
+
+def test_choose_first_valid_link_or_first_eligible_metadata():
+    title = {"offers": [{"provider_id": 8, "kind": "flatrate"}]}
+    offer = title["offers"][0]
+    option = {"service": {"id": "netflix"}, "type": "subscription"}
+    options = [
+        dict(option, link="https://invalid.example/path", quality="hd"),
+        dict(option, quality="sd"),
+    ]
+    streaming.enrich(title, options)
+    assert offer["link"] == "" and offer["quality"] == "hd"
+    options.extend(
+        [
+            dict(option, link=LINK, quality="uhd", audios=[{"language": "pl"}]),
+            dict(option, link="https://netflix.com/title/7", quality="sd"),
+        ]
+    )
+    streaming.enrich(title, options)
+    assert offer["link"] == CANONICAL and offer["quality"] == "uhd" and offer["audio"] == ["pl"]

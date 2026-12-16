@@ -9,7 +9,7 @@ import httpx
 
 from . import jobs
 from .cache import CatalogCache
-from .store import DAY, database, get, put, save
+from .store import DAY, database, get, put, save, title_versions, unchanged
 from .tmdb import TMDB
 
 
@@ -60,11 +60,19 @@ async def step(path, token):
         async with TMDB(token, cache=cache) as client:
             client.interval = 1.0
             keys, pages = await client.catalog_page(ids, *queue[0])
+            with database(path) as db:
+                versions = title_versions(db, keys)
             titles = []
             withdrawn = set()
             if advance(queue, pages):
                 titles = await jobs.hydrate(client, keys, withdrawn=withdrawn)
                 state["pages"] += 1
+    except asyncio.CancelledError:
+        with database(path, write=True) as db:
+            prior = get(db, "crawl", {})
+            if prior.get("lease") == lease:
+                put(db, "crawl", dict(prior, active=False, next=0))
+        raise
     except Exception as exc:
         response = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
         retry = response.headers.get("Retry-After", "") if response is not None else ""
@@ -87,9 +95,10 @@ async def step(path, token):
     with database(path, write=True) as db:
         if get(db, "crawl", {}).get("lease") != lease or get(db, "subscriptions") != ids:
             return
-        jobs.withdraw_offers(db, withdrawn)
+        jobs.withdraw_offers(db, [k for k in withdrawn if unchanged(db, versions, k)])
         for title in titles:
-            save(db, title)
+            if unchanged(db, versions, title["id"]):
+                save(db, title)
         state.update(active=False, limited=False, failed=False)
         state["next"] = time.time() + 15 if queue else max(time.time() + 60, state["started"] + DAY)
         put(db, "crawl", state)

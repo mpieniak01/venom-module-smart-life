@@ -371,6 +371,9 @@ def test_cache_expiry_eviction_and_profile_epoch(client, monkeypatch):
 
 
 def test_download_controls_and_daily_counts(client, monkeypatch):
+    day = store.today()
+    monkeypatch.setattr(store, "today", lambda: day)
+    monkeypatch.setattr(store.time, "time", lambda: day.timestamp() + 3600)
     from venom_module_smart_home.smart_tv import crawl
 
     url = TV + "/downloads"
@@ -433,6 +436,8 @@ def test_compact_pages_are_stable_while_scanning(client):
 
 
 def test_tmdb_shared_budget_and_retry(client, monkeypatch):
+    day = store.today()
+    monkeypatch.setattr(store, "today", lambda: day)
     ready(client)
     path = smart_tv.path()
     clock = [1800000000.0]
@@ -502,3 +507,59 @@ def test_role_import_edit_clear_and_export(client):
     assert client.delete(TV + "/profile").is_success
     with store.database(smart_tv.path()) as db:
         assert not store.get(db, "roles")
+
+
+def test_search_withdrawal_and_deleted_profile(client, monkeypatch):
+    ready(client)
+    monkeypatch.setattr(Fake, "search", AsyncMock(return_value=[title("tv-1")]))
+    gone = httpx.HTTPStatusError("gone", request=None, response=httpx.Response(404))
+    monkeypatch.setattr(Fake, "details", AsyncMock(side_effect=gone))
+    assert client.post(TV + "/search", json={"q": "Devs"}).json() == []
+    assert [t["id"] for t in state(client)["catalog"]] == ["movie-2"]
+
+    async def reset(*args):
+        smart_tv.clear()
+        raise httpx.HTTPError("offline")
+
+    monkeypatch.setattr(Fake, "search", reset)
+    assert client.post(TV + "/search", json={"q": "Kosmos"}).json() == []
+
+
+def test_play_cannot_cross_profiles(client, monkeypatch):
+    ready(client)
+    launch = AsyncMock()
+    monkeypatch.setattr(smart_tv.playback, "launch", launch)
+
+    async def reset(self, key):
+        smart_tv.clear()
+        with store.database(smart_tv.path(), write=True) as db:
+            store.put(db, "subscriptions", [8])
+            store.put(db, "providers", await self.providers())
+        return title(key)
+
+    monkeypatch.setattr(Fake, "details", reset)
+    data = dict(id="tv-1", provider_id=8, device_id="media_player.tv")
+    assert client.post(TV + "/play", json=data).status_code == 409
+    launch.assert_not_awaited()
+    assert not state(client)["catalog"]
+
+
+def test_cancel_during_claim_releases_job(client, monkeypatch):
+    ready(client)
+    expire_sync()
+
+    async def cancel_claim():
+        task = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+        claim = jobs.claim
+
+        def interrupted(*args, **kwargs):
+            loop.call_soon_threadsafe(task.cancel)
+            return claim(*args, **kwargs)
+
+        monkeypatch.setattr(jobs, "claim", interrupted)
+        await smart_tv.monitor()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cancel_claim())
+    assert not state(client)["updating"]

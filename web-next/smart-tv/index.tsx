@@ -21,6 +21,19 @@ async function request<T>(path: string, method = "GET", data?: unknown, signal?:
   return response.json();
 }
 
+type CatalogPage = Pick<Library, "catalog" | "cursor">;
+
+async function readLibrary(depth: number, signal?: AbortSignal) {
+  const data = await request<Library>("/state?compact=true", "GET", undefined, signal);
+  // Offers can expire anywhere in the catalog. Rebuild only pages currently on screen.
+  while (data.cursor && data.catalog.length < depth) {
+    const page = await request<CatalogPage>("/catalog?before=" + data.cursor, "GET", undefined, signal);
+    data.catalog.push(...page.catalog);
+    data.cursor = page.cursor;
+  }
+  return data;
+}
+
 type Stats = {
   status: "idle" | "running" | "waiting" | "stopping" | "paused" | "limited" | "complete" | "retry";
   paused: boolean;
@@ -120,6 +133,7 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Title[]>();
   const [limit, setLimit] = useState(18);
+  const depth = section === "catalog" && !results ? Math.min(limit, library?.catalog.length ?? 0) : 0;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -141,23 +155,23 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
   }, [retry]);
 
   useEffect(() => {
-    if (!library?.updating || pending || error) return;
+    if (!library || pending || error) return;
+    // The background crawler can save titles without setting the foreground job flag.
+    if (!library.updating && (!library.configured || !library.subscriptions.length)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const data = await request<Library>("/state?compact=true", "GET", undefined, controller.signal);
-        if (!controller.signal.aborted) setLibrary(current =>
-          current && current.catalog.length > 18 && current.subscriptions.join() === data.subscriptions.join()
-            ? { ...data, catalog: current.catalog, cursor: current.cursor } : data);
+        const data = await readLibrary(depth, controller.signal);
+        if (!controller.signal.aborted) setLibrary(data);
       } catch {
         if (!controller.signal.aborted) setError("error");
       }
-    }, 2000);
+    }, library.updating ? 2000 : 15000);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [library, pending, error]);
+  }, [library, pending, error, depth]);
 
   async function run(task: () => Promise<void>, failure: "error" | "importError" = "error") {
     setPending(true);
@@ -194,7 +208,7 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
     }
     const before = library.cursor;
     void run(async () => {
-      const page = await request<Pick<Library, "catalog" | "cursor">>("/catalog?before=" + before);
+      const page = await request<CatalogPage>("/catalog?before=" + before);
       setLibrary(current => current && current.cursor === before
         ? { ...current, cursor: page.cursor, catalog: [...current.catalog, ...page.catalog] }
         : current);
@@ -209,11 +223,7 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
         ? await request<Pick<Title, "roles">>(path + "/role", "PATCH", change)
         : await request(path, "PATCH", change).then(() => change);
       setResults(items => items?.map(item => item.id === title.id ? { ...item, ...patch } : item));
-      const updated = await request<Library>("/state?compact=true");
-      setLibrary(current => current && current.catalog.length > 18 ? {
-        ...updated, cursor: current.cursor,
-        catalog: current.catalog.map(item => item.id === title.id ? { ...item, ...patch } : item),
-      } : updated);
+      setLibrary(await readLibrary(depth));
     });
   }
 

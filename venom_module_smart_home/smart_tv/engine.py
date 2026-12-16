@@ -227,34 +227,52 @@ def _constraints(context: str):
 
 def _role_profile(titles):
     # A film rating never transfers to its cast. One observation per performance.
-    observations = {}
-    identities = {}
+    ratings = []
+    unresolved = {}
     for item in titles:
         for actor, role in item.get("roles", {}).items():
-            name = actor.strip().casefold()
             person_id = role.get("tmdb_person_id") or item.get("cast_ids", {}).get(actor)
-            if person_id:
-                identities.setdefault(name, set()).add(person_id)
-            observations.setdefault(name, []).append((role["rating"], item["title"]))
+            name = actor.strip().casefold()
+            if not person_id:
+                unresolved.setdefault(name, set())
+            ratings.append((person_id, name, role["rating"], item["title"]))
+
+    # Resolve a legacy name only if all known credits agree. Avoid walking every
+    # cast list when all saved ratings already identify a person.
+    if unresolved:
+        for item in titles:
+            for label, person_id in item.get("cast_ids", {}).items():
+                name = re.sub(r" \[TMDB \d+\]$", "", label).strip().casefold()
+                if person_id and name in unresolved:
+                    unresolved[name].add(person_id)
+        for person_id, name, _, _ in ratings:
+            if person_id and name in unresolved:
+                unresolved[name].add(person_id)
+
+    observations = {}
+    for person_id, name, rating, title in ratings:
+        if not person_id and len(unresolved[name]) == 1:
+            person_id = next(iter(unresolved[name]))
+        observations.setdefault(person_id or name, []).append((rating, title))
     result = {}
-    for name, entries in observations.items():
+    for identity, entries in observations.items():
         # Two neutral pseudo-observations damp isolated ratings.
         strength = sum((rating - 5.5) / 4.5 for rating, _ in entries) / (len(entries) + 2)
-        ids = identities.get(name, set())
-        if len(ids) <= 1:
-            result[name] = (strength, max(entries), ids)
+        result[identity] = (strength, max(entries))
     return result
 
 
 def _role_match(item, actors):
+    if not actors:
+        return 0.0, ""
     matches = []
-    for name in dict.fromkeys(item.get("cast") or []):
-        signal = actors.get(name.strip().casefold())
-        if signal:
-            strength, example, ids = signal
-            person_id = item.get("cast_ids", {}).get(name)
-            if not ids or not person_id or person_id in ids:
-                matches.append((strength, example, name))
+    seen = set()
+    for name in item.get("cast") or []:
+        identity = item.get("cast_ids", {}).get(name) or name.strip().casefold()
+        if identity in actors and identity not in seen:
+            seen.add(identity)
+            strength, example = actors[identity]
+            matches.append((strength, example, name))
     if not matches:
         return 0.0, ""
     score = 0.16 * max(-1.0, min(1.0, sum(m[0] for m in matches)))

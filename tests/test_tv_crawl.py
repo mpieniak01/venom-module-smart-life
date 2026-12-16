@@ -85,3 +85,32 @@ def test_complete(tmp_path, monkeypatch):
     with store.database(path) as db:
         state = store.get(db, "crawl")
         assert not state["queue"] and state["next"] > time.time() + 86000
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_cancel_then_concurrent_offer_change(tmp_path, monkeypatch, removed):
+    path = tmp_path / "test.sqlite"
+    key = "movie-1"
+    with store.database(path, write=True) as db:
+        store.put(db, "subscriptions", [8])
+        store.put(db, "sync", time.time())
+    monkeypatch.setattr(crawl.TMDB, "catalog_page", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(crawl.step(path, "fake"))
+    with store.database(path) as db:
+        assert not store.get(db, "crawl")["active"]
+
+    async def details(self, identifier):
+        with store.database(path, write=True) as db:
+            offers = [{"kind": "free", "provider_id": 8}] if removed else []
+            store.save(db, dict(id=key, title="Current", genres=[], offers=offers))
+        if removed:
+            raise httpx.HTTPStatusError("gone", request=None, response=httpx.Response(404))
+        return dict(id=key, title="Stale", offers=[{"kind": "free", "provider_id": 8}])
+
+    monkeypatch.setattr(crawl.TMDB, "catalog_page", AsyncMock(return_value=([key], 2)))
+    monkeypatch.setattr(crawl.TMDB, "details", details)
+    asyncio.run(crawl.step(path, "fake"))
+    with store.database(path) as db:
+        item = next(store.library(db))
+        assert item["title"] == "Current" and bool(item["offers"]) == removed

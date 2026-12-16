@@ -155,10 +155,31 @@ def statistics(path):
         )
 
 
+def _version(db, key):
+    return db.execute("SELECT refreshed,data FROM titles WHERE id=?", (key,)).fetchone()
+
+
+def title_versions(db, keys):
+    """Snapshot only the page being hydrated. Same-second writes may differ in data."""
+    return {key: _version(db, key) for key in keys}
+
+
+def unchanged(db, versions, key):
+    return key in versions and versions[key] == _version(db, key)
+
+
 def save(db, title):
     if isinstance(title, CachedTitle):
         return
     now = int(time.time())
+    if "metadata_at" in title:
+        # Offer-only lookups carry a copy of metadata that may have changed in flight.
+        row = _version(db, title["id"])
+        if row is None:
+            return
+        current = json.loads(row["data"])
+        current.setdefault("metadata_at", row["refreshed"])
+        title = dict(current, offers=title["offers"])
     db.execute(
         """INSERT INTO titles VALUES(?,?,?,?) ON CONFLICT(id)
         DO UPDATE SET data=excluded.data, refreshed=excluded.refreshed""",
@@ -335,7 +356,7 @@ def snapshot(path, *, summary=False):
             recommendations=picks("recommendations"),
             new=picks("new"),
             paused=get(db, "crawl_paused", False),
-            stale=time.time() - get(db, "sync", 0) > DAY,
+            stale=get(db, "sync_failed", False) or time.time() - get(db, "sync", 0) > DAY,
             updating=get(db, "busy_until", 0) > time.time()
             or get(db, "ranking_until", 0) > time.time(),
             import_result=get(db, "import_result"),

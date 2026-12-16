@@ -35,13 +35,14 @@ def _parse_row(row: dict[str, str], kind: str, watchlist: bool) -> dict:
     if when:
         when = date.fromisoformat(when).isoformat()
     title_type = row.get("title type", "").lower()
-    if title_type in _TV_TYPES:
-        kind = "tv"
-    elif title_type in _MOVIE_TYPES:
-        kind = "movie"
-    elif title_type:
-        # Keep unsupported IMDb media (e.g. individual episodes) in the unresolved report.
-        kind = "unsupported"
+    if title_type:
+        detected = "unsupported"
+        if title_type in _TV_TYPES:
+            detected = "tv"
+        elif title_type in _MOVIE_TYPES:
+            detected = "movie"
+        # An explicit media filter applies even when the row has an exact IMDb ID.
+        kind = detected if kind in ("auto", detected) else "unsupported"
     return {
         "title": title,
         "year": int(year) if year else None,

@@ -119,3 +119,13 @@ def test_incomplete_batch_and_rate_limit_are_retryable(tmp_path, monkeypatch):
     store.block_tmdb(path, 900)
     with pytest.raises(httpx.HTTPError, match="tmdb_rate_limited"):
         asyncio.run(TMDB("test", cache=CatalogCache(path, 0)).details("movie-1"))
+
+
+def test_offer_only_save_preserves_current_cast(tmp_path):
+    path = tmp_path / "test.sqlite"
+    seed(path, DAY + 1)
+    item = CatalogCache(path, 0).title("movie-1")
+    with store.database(path, write=True) as db:
+        store.save(db, dict(id="movie-1", title="New", cast=["B"], genres=[], offers=[]))
+        store.save(db, dict(item, offers=[]))
+        assert next(store.library(db))["cast"] == ["B"]

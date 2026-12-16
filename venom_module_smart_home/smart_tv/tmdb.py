@@ -40,6 +40,35 @@ def _names(items: list[dict]) -> list[str]:
     return list(dict.fromkeys(item["name"] for item in items if item.get("name")))
 
 
+def _cast(members: list[dict]) -> dict:
+    """Keep the text keys used by role controls, disambiguating homonyms by TMDB ID."""
+    people = {}
+    names = {}
+    for member in members:
+        name = (member.get("name") or "").strip()
+        if not name:
+            continue
+        person_id = member.get("id") or None
+        identity = person_id or name.casefold()
+        people.setdefault(identity, (name, person_id, []))
+        label, _, roles = people[identity]
+        names.setdefault(label.casefold(), set()).add(identity)
+        character = member.get("character")
+        if character and character not in roles:
+            roles.append(character)
+
+    cast, ids, characters = [], {}, {}
+    for name, person_id, roles in people.values():
+        if len(names[name.casefold()]) > 1:
+            name += f" [TMDB {person_id}]" if person_id else " [bez ID]"
+        cast.append(name)
+        if person_id:
+            ids[name] = person_id
+        if roles:
+            characters[name] = " / ".join(roles)
+    return {"cast": cast, "cast_ids": ids, "characters": characters}
+
+
 def _offers(payload: dict, identifier: str) -> list[dict]:
     """An empty market is valid. An incomplete response cannot renew a cached offer."""
     if not isinstance(payload, dict) or str(payload.get("id", identifier)) != identifier:
@@ -75,17 +104,7 @@ def _metadata(raw: dict, kind: str) -> dict:
         "episodes": raw.get("number_of_episodes"),
         "genres": _names(raw.get("genres", [])),
         "keywords": _names(keywords.get("keywords") or keywords.get("results", [])),
-        "cast": _names(credits.get("cast", [])),
-        "cast_ids": {
-            member["name"]: member["id"]
-            for member in credits.get("cast", [])
-            if member.get("name") and member.get("id")
-        },
-        "characters": {
-            member["name"]: member["character"]
-            for member in credits.get("cast", [])
-            if member.get("name") and member.get("character")
-        },
+        **_cast(credits.get("cast", [])),
         "creators": _names(creators),
         "imdb_id": raw.get("imdb_id") or (raw.get("external_ids") or {}).get("imdb_id") or "",
         "offers": _offers(raw["watch/providers"], str(raw["id"])),

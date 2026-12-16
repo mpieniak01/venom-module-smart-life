@@ -49,21 +49,27 @@ def enrich(title, options):
         pid = offer["provider_id"]
         if pid not in SERVICES or offer["kind"] not in {"flatrate", "free"}:
             continue
+        expected = "subscription" if offer["kind"] == "flatrate" else "free"
+        fallback = None
         for opt in options:
-            expected = "subscription" if offer["kind"] == "flatrate" else "free"
             if (
                 opt["service"]["id"] != SERVICES[pid][0]
                 or opt["type"] != expected
                 or opt.get("addon")
             ):
                 continue
-            offer.update(
-                quality=opt.get("quality") or "",
-                audio=[x["language"] for x in (opt.get("audios") or [])],
-                subtitles=[x["locale"]["language"] for x in (opt.get("subtitles") or [])],
-                link=title_link(pid, opt.get("link", "")),
-            )
-            break
+            link = title_link(pid, opt.get("link", ""))
+            if fallback is None or link:
+                fallback = dict(
+                    quality=opt.get("quality") or "",
+                    audio=[x["language"] for x in (opt.get("audios") or [])],
+                    subtitles=[x["locale"]["language"] for x in (opt.get("subtitles") or [])],
+                    link=link,
+                )
+            if link:
+                break
+        if fallback is not None:
+            offer.update(fallback)
 
 
 async def supplement(titles):
@@ -95,6 +101,15 @@ async def supplement(titles):
                 break
             except (KeyError, ValueError, TypeError, AttributeError):
                 continue
+
+
+class IncompleteFeed(Exception):
+    """Keep the received hints, but do not acknowledge this feed interval."""
+
+    def __init__(self, pending, new):
+        super().__init__("incomplete_streaming_feed")
+        self.pending = list(pending)
+        self.new = new
 
 
 async def changes(providers, since, known):
@@ -136,9 +151,11 @@ async def changes(providers, since, known):
                         elif identifier not in known:
                             continue
                         pending[identifier] = None
-                    if not payload.get("hasMore") or not payload.get("nextCursor"):
+                    if not payload.get("hasMore"):
                         break
+                    if not payload.get("nextCursor"):
+                        raise IncompleteFeed(pending, new)
                     params["cursor"] = payload["nextCursor"]
-            except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
-                break
+            except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+                raise IncompleteFeed(pending, new) from exc
     return list(pending), new
