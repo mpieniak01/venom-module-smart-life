@@ -21,16 +21,17 @@ import { api, detailsCopy, type Device, type DeviceCommand, type PowerResult } f
 import { History, type Period } from "./history";
 
 import { Scenes } from "./scenes";
+import { SmartTV } from "./smart-tv";
 import { TelevisionDetails } from "./television";
 import { weatherCopy, type WeatherPeriod } from "./weather-data";
 import { WeatherView } from "./weather-view";
 
 const homeTabs = ["devices", "history", "scenes", "automations"] as const;
-const areas = ["home", "activity", "weather"] as const;
+const areas = ["home", "activity", "weather", "smart-tv"] as const;
 type HomeTab = (typeof homeTabs)[number];
 type Area = (typeof areas)[number];
 type PersonalArea = Exclude<Area, "home">;
-const personalAreas = ["activity", "weather"] as const;
+const personalAreas = ["activity", "weather", "smart-tv"] as const;
 
 const mobilePilotQuery = "(max-width: 800px)";
 
@@ -117,13 +118,14 @@ export default function SmartHomePage() {
   const weather = weatherCopy(language);
   const [homeTab, setHomeTab] = useState<HomeTab>("devices");
   const [area, setArea] = useState<Area>("home");
-  const [enabledAreas, setEnabledAreas] = useState<Record<PersonalArea, boolean>>({ activity: false, weather: false });
+  const [enabledAreas, setEnabledAreas] = useState<Record<PersonalArea, boolean>>({ activity: false, weather: false, "smart-tv": false });
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const [activityPeriod, setActivityPeriod] = useState<ActivityPeriod>("7d");
   const [activitySource, setActivitySource] = useState<ActivitySourceFilter>("all");
   const [activityRevision, setActivityRevision] = useState(0);
   const [weatherPeriod, setWeatherPeriod] = useState<WeatherPeriod>("7d");
   const [weatherDay, setWeatherDay] = useState("");
+  const [tvRevision, setTvRevision] = useState(0);
   const [weatherRevision, setWeatherRevision] = useState(0);
   const tab = area === "home" ? homeTab : area;
   const visibleAreas = areas.filter(item => item === "home" || enabledAreas[item]);
@@ -131,6 +133,7 @@ export default function SmartHomePage() {
   const areaNames = {
     home: { full: "Smart Home", short: "Smart Home" },
     activity: { full: activity.tab, short: activity.shortTab },
+    "smart-tv": { full: "Smart TV", short: "TV" },
     weather: { full: weather.tab, short: weather.shortTab },
   };
   const [historyDevice, setHistoryDevice] = useState("");
@@ -168,6 +171,10 @@ export default function SmartHomePage() {
         const enabled = capability?.enabled;
         if (controller.signal.aborted || typeof enabled !== "boolean") return;
         checked.add(item);
+        if (enabled && item === "smart-tv" && capabilityRevision === 0
+            && new URLSearchParams(window.location.search).get("tab") === item) {
+          setArea(item);
+        }
         setEnabledAreas(previous => previous[item] === enabled ? previous : { ...previous, [item]: enabled });
         if (!enabled) setArea(previous => previous === item ? "home" : previous);
       } catch {
@@ -252,6 +259,13 @@ export default function SmartHomePage() {
   }, []);
 
   useEffect(() => {
+    if (area === "smart-tv") {
+      void refresh();
+      return () => {
+        refreshRequest.current?.abort();
+        refreshRequest.current = null;
+      };
+    }
     if (area !== "home") return;
     let active = true;
     void refresh(false, true);
@@ -361,6 +375,11 @@ export default function SmartHomePage() {
     setCapabilityRevision(revision => revision + 1);
     if (tab === "activity") {
       setActivityRevision(revision => revision + 1);
+      return;
+    }
+    if (tab === "smart-tv") {
+      void refresh(true);
+      setTvRevision(revision => revision + 1);
       return;
     }
     if (tab === "weather") {
@@ -539,6 +558,11 @@ export default function SmartHomePage() {
         aria-labelledby="smart-life-tab-weather" hidden={area !== "weather"}>
         {area === "weather" && <WeatherView language={language} period={weatherPeriod} day={weatherDay}
           setPeriod={setWeatherPeriod} setDay={setWeatherDay} revision={weatherRevision} />}
+      </section>}
+      {enabledAreas["smart-tv"] && <section role="tabpanel" id="smart-life-panel-smart-tv"
+        aria-labelledby="smart-life-tab-smart-tv" hidden={area !== "smart-tv"}>
+        {area === "smart-tv" && <SmartTV key={tvRevision} language={language}
+          deviceId={allDevices.find(device => device.television)?.entity_id ?? ""} />}
       </section>}
       <section id="smart-life-panel-home" role={showAreaTabs ? "tabpanel" : undefined}
         aria-labelledby={showAreaTabs ? "smart-life-tab-home" : undefined}

@@ -622,3 +622,108 @@ zakończenia podbicia. Bez łączności oczyszczacz może dłużej pracować rę
 Venom zachowuje oczekujące przywracanie i ponawia je po odzyskaniu dostępu.
 Powrót do Auto ma pierwszeństwo, a odczyt z urządzenia potwierdza wynik.
 Wyłączenie reguły kończy podbicie, za które nadal odpowiada Venom.
+
+## Smart TV
+
+Otwórz **Smart Life → Smart TV → Ustawienia** (`/smart-life?tab=smart-tv`). Wybierz posiadane platformy.
+Opcjonalnie zaimportuj plik ocen. Ocena 1–10 działa jednym kliknięciem.
+Możesz ją zmienić lub usunąć. Obejrzenie bez oceny wyklucza tytuł z nowych
+propozycji i nie obniża rankingu podobnych filmów. Pilot obsługuje zapytania
+`/dom smart tv` i „Co dziś obejrzeć?” z panelu operatora.
+
+W sekcji **Oceń role** na karcie tytułu można wybrać dowolną osobę z dostępnej
+obsady. Oceny ról są opcjonalne i niezależne od oceny filmu. Na preferencje
+aktorów wpływają tylko oceny konkretnych występów. Można je zmieniać i usuwać
+w Historii. Starsze wpisy mogą mieć skróconą obsadę do odświeżenia metadanych.
+
+### Konfiguracja backendu
+
+| Zmienna środowiskowa | Zastosowanie |
+| --- | --- |
+| `TMDB_READ_TOKEN` | Token API Read Access Token (Bearer) z [TMDB](https://www.themoviedb.org/settings/api). Potrzebny do synchronizacji, rozpoznawania CSV i sprawdzenia aktualnej oferty przed odtworzeniem. |
+| `STREAMING_AVAILABILITY_KEY` | Opcjonalny bezpośredni klucz API Movie of the Night v4. Przy synchronizacji do 6 zapytań o [zmiany](https://docs.movieofthenight.com/resource/changes) i do 10 o szczegóły. Dodatkowo jedno zapytanie przy uruchamianiu tytułu. |
+| `SMART_TV_CINEMA_SCENE` | Opcjonalny identyfikator istniejącej sceny Smart Life. Uruchomienie wymaga zaznaczenia opcji na karcie. |
+| `SMART_TV_EMBEDDING_MODEL` | Opcjonalna ścieżka lokalnego modelu wielojęzycznego lub identyfikator w lokalnej pamięci Hugging Face. Wymaga dodatku `smart-tv-embeddings`. |
+| `SMART_TV_LLM_MODEL` | Opcjonalna ścieżka lokalnego GGUF do analizy opisów. Wymaga dodatku `smart-tv-llm`. |
+
+W profilu lokalnym wpisz do `.env.dev` zmienną `TMDB_READ_TOKEN=` z wartością
+**API Read Access Token** bez prefiksu `Bearer`. Nie używaj zmiennych `NEXT_PUBLIC_*`
+do kluczy. Po zmianie środowiska uruchom ponownie backend. Klucze pozostają po stronie
+serwera. Przed włączeniem zewnętrznych usług sprawdź warunki licencji, retencji
+i limit planu. [TMDB](https://developer.themoviedb.org/docs/faq) wymaga
+atrybucji, a użycie komercyjne osobnej licencji. Dane o dostępności pochodzą
+z [JustWatch przez TMDB](https://developer.themoviedb.org/reference/movie-watch-providers).
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+W **Katalogu** i **Ustawieniach** możesz wstrzymać pobieranie w tle i wznowić je
+od zapisanej strony. Bieżąca strona kończy się przed pauzą. Pauza obejmuje też
+zaplanowaną synchronizację, pozostaje po restarcie i nie blokuje ręcznych działań.
+Statystyki pokazują wszystkie tytuły w bazie, także poza aktualną ofertą.
+„Dodano dziś” liczy zapisane po raz pierwszy od północy w Warszawie tytuły
+nadal obecne w bazie. Licznik żądań TMDB uwzględnia próby i ponowienia od
+wdrożenia licznika. Trafienia w cache nie zwiększają licznika.
+
+Panel pobiera po 18 tytułów z lokalnego katalogu. „Pokaż więcej” pobiera
+następną stronę z SQLite. Wszystkie operacje Smart TV w tym środowisku
+współdzielą limit 5 prób TMDB na sekundę. Skanowanie zachowuje dodatkowy
+limit 1 próby na sekundę. Po HTTP 429 wszystkie operacje wstrzymują zapytania
+na minimum 15 minut lub dłużej zgodnie z Retry-After. Blokada przetrwa restart.
+
+Wykresy obejmują 7 lub 30 dni według czasu warszawskiego. Liczba dodanych
+tytułów uwzględnia pozycje nadal w bazie. Historia żądań obejmuje zachowane
+dane, a błędy są liczone od wdrożenia tej funkcji.
+
+Podczas skanowania po 24 godzinach Venom sprawdza samą dostępność, jeśli
+ma komplet metadanych sprzed mniej niż 7 dni. Po tygodniu pobiera pełne
+szczegóły przy kolejnym sprawdzeniu. Ogranicza to ilość przesyłanych danych.
+
+Po zmianie oceny Venom przelicza dopasowanie. Uzasadnienie może wskazać
+do dwóch ocenionych produkcji oraz wspólnych twórców, aktorów lub motywy.
+
+### Dane i ograniczenia
+
+- Jeden wspólny profil zaufanych operatorów na środowisko w `smart_tv.sqlite3`.
+  Eksport JSON oraz usunięcie profilu są w ustawieniach. Usunięcie obejmuje
+  historię, oceny, listę, platformy i lokalny katalog.
+- CSV UTF-8 do 4 MiB i 10 000 wierszy. Obsługiwane są IMDb (Const, Your Rating)
+  oraz [Filmweb2Letterboxd](https://github.com/JSerwatka/Filmweb2Letterboxd)
+  (Title, Year, Rating10, WatchedDate). Dla „Chcę zobaczyć” zaznacz tryb listy.
+  Niejednoznaczne pozycje trafiają do raportu. Przy błędzie zostają ukończone
+  partie po 10 wierszy. Ponowny import scala rekordy i chroni lokalne oceny.
+- TMDB otrzymuje zapytania katalogowe, tytuły lub identyfikatory dopasowywanych
+  produkcji. Oceny i wektory pozostają lokalne. Plakaty pobiera przeglądarka.
+  Domyślnie działa lokalny ranking na podstawie cech i słów z opisu. Modele
+  opcjonalne nie są pobierane automatycznie. Po wymianie modelu pod tą samą
+  ścieżką zrestartuj backend i odśwież katalog.
+- Smart TV przechowuje katalog, szczegóły tytułów i wyniki wyszukiwania w SQLite.
+  Przez 24 godziny ponowne odświeżenie i zapis tego samego zestawu platform
+  korzystają z lokalnego katalogu. Zmiana zestawu pobiera nowe propozycje.
+  Lista dostawców jest ważna 7 dni. Pamięć wyszukiwania i dopasowań IMDb
+  mieści 512 ostatnich zapytań, w tym puste wyniki. Każdy wpis jest ważny
+  24 godziny. Odczyt nie przedłuża
+  ważności danych. Zgłoszona zmiana oferty oraz odtwarzanie na TV wymuszają
+  sprawdzenie danego tytułu. Usunięcie profilu czyści pamięć podręczną.
+- Po pierwszych propozycjach backend w tle przegląda kolejne strony filmów
+  i seriali dla wybranych platform PL. Pobiera maksymalnie jedno żądanie
+  na sekundę z przerwą 15 sekund między stronami. Przy odpowiedzi 429 czeka
+  co najmniej 15 minut i respektuje dłuższe Retry-After w sekundach. Postęp
+  zapisuje w SQLite. Dzieli zakresy dat od 1870 roku do dziś przy 500 stronach.
+  Kolejny przebieg rusza najwcześniej dobę po rozpoczęciu poprzedniego.
+  Braki w danych TMDB i zmiany kolejności wyników mogą powodować pominięcia.
+  Raz na dobę odświeża też popularne tytuły oraz do 10 najdawniej sprawdzanych
+  pozycji z listy. Działa również przy zamkniętym panelu, bez powiadomień.
+  Opcjonalny kanał Movie of the Night sprawdza do dwóch stron nowych,
+  usuniętych i zmienionych ofert na kategorię. TMDB weryfikuje je dla PL.
+  Dodane oferty kwalifikują się do Nowości przez 7 dni pod warunkiem aktualności.
+  To ograniczony przegląd, który może pominąć część zmian dużych katalogów. Po 48 godzinach nieodświeżona
+  oferta przestaje kwalifikować się do rekomendacji. Zapisane tytuły pozostają.
+  Uwzględniane są tylko oferty PL typu `flatrate` i `free`.
+- W **Katalogu** wpisz np. „film o kosmosie do 90 minut” i wybierz **Poleć podobne**.
+  Limit czasu dotyczy filmu lub odcinka. Brak danych o długości wyklucza
+  pozycję z wyniku z limitem. Zapytanie nie zmienia profilu.
+- Karta steruje pierwszym telewizorem z panelu, przez skonfigurowane aplikacje
+  i uprawnienia Home Assistant. Linki do tytułów wymagają zgodnego dostawcy,
+  danych z opcjonalnego API i encji Android TV Remote. Bez linku otwierana jest
+  sama aplikacja. Przyjęcie polecenia przez HA nie potwierdza odtworzenia.
+  Obejrzenia oznacza użytkownik lub import. Scena nie przywraca automatycznie
+  stanu oświetlenia po seansie.

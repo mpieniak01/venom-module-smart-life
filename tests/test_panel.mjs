@@ -68,7 +68,7 @@ test("keeps full metres in period summaries and kilometres in short readings", (
 function mockWithoutWeather(t, handler) {
   t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation"
     ? Promise.resolve(new Response(null, { status: 404 }))
-    : path.endsWith("/weather/capabilities")
+    : path.endsWith("/weather/capabilities") || path.endsWith("/smart-tv/capabilities")
     ? Promise.resolve(Response.json({ enabled: false }))
     : handler(path, ...args));
 }
@@ -1292,7 +1292,7 @@ test("opens Weather as a third tab, keeps current data and switches the historic
       homeReads += 1;
       return Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
     }
-    if (path.endsWith("/capabilities")) return Response.json({ enabled: true });
+    if (path.endsWith("/capabilities")) return Response.json({ enabled: !path.endsWith("/smart-tv/capabilities") });
     if (path.endsWith("/weather/refresh")) {
       assert.equal(options.method, "POST");
       refreshes += 1;
@@ -1348,7 +1348,7 @@ test("keeps the saved weather on a transient error and clears it after denied ac
   let status = 200;
   t.mock.method(globalThis, "fetch", async path => {
     if (path.endsWith("/devices")) return Response.json([]);
-    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/activity/capabilities") || path.endsWith("/smart-tv/capabilities")) return Response.json({ enabled: false });
     if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
     if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
     if (path.includes("/weather/astronomy?")) return Response.json({}, { status: 503 });
@@ -1394,7 +1394,7 @@ test("browses the astronomical day locally and reloads only when the date change
   t.mock.method(globalThis, "fetch", async path => {
     const url = new URL(path, "http://localhost");
     if (path.endsWith("/devices")) return Response.json([]);
-    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/activity/capabilities") || path.endsWith("/smart-tv/capabilities")) return Response.json({ enabled: false });
     if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
     if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
     if (url.pathname.endsWith("/weather/series")) return Response.json(weatherFixture(null, "7d"));
@@ -1435,7 +1435,7 @@ test("retries astronomy, follows Warsaw midnight and hides passed events", async
   t.mock.method(globalThis, "fetch", async path => {
     const url = new URL(path, "http://localhost");
     if (path.endsWith("/devices")) return Response.json([]);
-    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: false });
+    if (path.endsWith("/activity/capabilities") || path.endsWith("/smart-tv/capabilities")) return Response.json({ enabled: false });
     if (path.endsWith("/weather/capabilities")) return Response.json({ enabled: true });
     if (path.endsWith("/weather/refresh")) return Response.json({ status: "ready" });
     if (url.pathname.endsWith("/weather/series")) return Response.json(weatherFixture(null, "7d"));

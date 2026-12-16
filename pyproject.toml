@@ -17,6 +17,8 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project.optional-dependencies]
+smart-tv-embeddings = ["sentence-transformers>=3.3"]
+smart-tv-llm = ["llama-cpp-python>=0.3"]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
