@@ -688,11 +688,21 @@ def activity_data(
                     "SELECT summary FROM activity_sync_reports ORDER BY id DESC LIMIT 32"
                 )
             ]
+            from .activity_diagnostics import public_key
+
             # Older reports counted backfill envelope fields as skipped samples.
             for report in data["sync_reports"]:
                 report["rows"] = [
                     row for row in report["rows"] if row["key"] not in SYNC_WINDOW_FIELDS
                 ]
+                for row in report["rows"]:
+                    key = row["key"]
+                    daily = key.startswith("daily_totals.")
+                    row["key"] = public_key(key.removeprefix("daily_totals."), daily)
+                    row["fields"] = sorted({
+                        "?" if f.startswith("?") and f not in {"?[]", "?{}"} else f
+                        for f in row.get("fields", [])
+                    })
         measured_metrics = (*_UNITS, *_SHORT_SAMPLE_METRICS, "workout")
         placeholders = ",".join("?" for _ in measured_metrics)
         sample_placeholders = ",".join("?" for _ in _SHORT_SAMPLE_METRICS)

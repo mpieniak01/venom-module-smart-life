@@ -632,15 +632,18 @@ def test_delivery_reports_format_sources_skips_and_retention(receiver):
         rows = {r["key"]: r for r in report["rows"]}
         heart = rows["heart_rate"]
         assert heart["saved"] == saved and heart["recognized"] == heart["received"] == 1
-        assert heart["origins"] == {"mi_fitness": 1} and "?extra" in heart["fields"]
+        assert heart["origins"] == {"mi_fitness": 1} and "?" in heart["fields"]
         assert heart["first"] == heart["last"] == heart["raw_latest"]
         assert not {"backfill", "window_start", "window_end", "window_complete"}.intersection(rows)
-        assert rows["pulseV2"]["metric"] is None
-        assert rows["pulseV2"]["origins"] == {"android": 1}
-        assert "?samples[]" in rows["pulseV2"]["fields"]
+        assert not any(
+            k in json.dumps(report) for k in ("pulseV2", "extra", "samples", "daily_totals.new")
+        )
+        assert rows["?"]["metric"] is None
+        assert rows["?"]["origins"] == {"android": 1}
+        assert "?[]" in rows["?"]["fields"]
         assert rows["weight"]["recognized"] == 0
         assert rows["daily_totals.distance_meters"]["saved"] == saved
-        assert rows["daily_totals.new"]["metric"] is None
+        assert rows["daily_totals.?"]["metric"] is None
         assert rows["speed"]["denied"] and rows["speed"]["error"]
     for seq in range(8, 41):
         assert _post(client, {"source": "health_connect", "timestamp": moment,

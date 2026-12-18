@@ -192,6 +192,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
           hasChart ? <ActivityChart metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
             : history ?? <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
       </div>
+      {!loading && hasChart && history}
       {hasChart && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-theme-secondary">
         <span>{pointLabel}</span>
         <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={copy.source}>

@@ -1,7 +1,6 @@
 """Bounded summaries of signed deliveries. Never persist raw values or record IDs."""
 
 import json
-import re
 import sqlite3
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
@@ -51,8 +50,11 @@ _META = {
 _DAILY = {"distance_meters": "distance", "elevation_gained_meters": "elevation_gained"}
 
 
-def _name(key):
-    return key if re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]{0,63}", key) else "…"
+def public_key(key, daily):
+    if daily:
+        known = key in _DAILY or key in _INTERVAL_METRICS
+        return "daily_totals." + (key if known else "?")
+    return key if key in _FIELDS or key in _RAW_METRICS else "?"
 
 
 def _fields(items, known):
@@ -63,15 +65,7 @@ def _fields(items, known):
                 suffix = (
                     "[]" if isinstance(value, list) else "{}" if isinstance(value, dict) else ""
                 )
-                label = ("" if key in known else "?") + _name(key) + suffix
-                fields.add(label)
-                if suffix and key not in known:
-                    child = value[0] if isinstance(value, list) and value else value
-                    if isinstance(child, dict):
-                        for sub in child:
-                            fields.add(label + "." + _name(sub))
-                            if len(fields) >= 48:
-                                break
+                fields.add((key if key in known else "?") + suffix)
                 if len(fields) >= 48:
                     return sorted(fields) + ["…"]
     return sorted(fields)
@@ -133,7 +127,7 @@ def store_delivery(connection: sqlite3.Connection, batch: SyncBatch, deletions_s
         window = outside.get(key)
         rows.append(
             dict(
-                key=("daily_totals." if daily else "") + _name(key),
+                key=public_key(key, daily),
                 metric=metric,
                 received=len(items),
                 recognized=recognized,

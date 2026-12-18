@@ -1646,7 +1646,8 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
 });
 
 
-test("opens the last available heart rate range without mixing old points into the current chart", async (t) => {
+for (const archive of [false, true]) {
+test("opens the last available heart rate range without mixing old points into the current chart, archive=" + archive, async (t) => {
   t.after(cleanup);
   mockWithoutWeather(t, async path => {
     if (path.endsWith("/devices")) return Response.json([]);
@@ -1654,7 +1655,8 @@ test("opens the last available heart rate range without mixing old points into t
     const period = new URL(path, "http://localhost").searchParams.get("period");
     const payload = await activityResponse(period, 72).json();
     if (period !== "30d") {
-      payload.series = payload.series.filter(item => item.metric !== "heart_rate");
+      if (archive) payload.series = payload.series.map(item => item.metric === "heart_rate" ? { ...item, source: "archive" } : item);
+      else payload.series = payload.series.filter(item => item.metric !== "heart_rate");
       payload.previous_heart_rate = { at: "2026-12-03T08:30:00Z", period: "30d" };
     }
     return Response.json(payload);
@@ -1662,12 +1664,14 @@ test("opens the last available heart rate range without mixing old points into t
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
   const button = await screen.findByRole("button", { name: "Zmień zakres na 30 dni" });
-  assert.equal(screen.queryByRole("img", { name: "Tętno" }), null);
+  assert.equal(Boolean(screen.queryByRole("img", { name: "Tętno" })), archive);
   assert.ok(screen.getByText(/^Ostatni pomiar tętna z Health Connect/));
   fireEvent.click(button);
   assert.ok(await screen.findByRole("img", { name: "Tętno" }));
   assert.equal(screen.getByRole("combobox", { name: "Zakres aktywności" }).value, "30d");
 });
+
+}
 
 test("shows sender filtering and unknown fields for separate sync deliveries", async t => {
   t.after(cleanup);
