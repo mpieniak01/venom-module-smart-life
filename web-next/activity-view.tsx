@@ -12,6 +12,7 @@ import {
   activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, type ActivityCopy, type ActivityData, type ActivityMetric,
   type ActivityPeriod, type ActivitySeries, type ActivitySource, type ActivitySourceFilter, type ActivityTotal, type SleepSession,
 } from "./activity-data";
+import { SyncDiagnostics } from "./activity-diagnostics";
 import { api } from "./devices";
 
 const cardAppearance = {
@@ -112,7 +113,7 @@ function ActivityTable({ series, period, timezone, copy, language, label }: {
   );
 }
 
-function MetricCard({ metric, series, sessions, period, timezone, copy, language, loading, todayTotal }: {
+function MetricCard({ metric, series, sessions, period, timezone, copy, language, loading, todayTotal, history }: {
   metric: ActivityMetric;
   series: ActivitySeries[];
   sessions: SleepSession[];
@@ -122,6 +123,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   language: string;
   loading: boolean;
   todayTotal?: ActivityTotal;
+  history?: React.ReactNode;
 }) {
   const { icon: Icon, mark, accent } = cardAppearance[metric];
   const { theme } = useTheme();
@@ -188,7 +190,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
       <div className="relative min-w-0" style={{ height: 184 }}>
         {loading ? <div className="h-full rounded-xl bg-theme-overlay" aria-hidden /> :
           hasChart ? <ActivityChart metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
-            : <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
+            : history ?? <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
       </div>
       {hasChart && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-theme-secondary">
         <span>{pointLabel}</span>
@@ -320,9 +322,20 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
   const hasData = (todayTotals && Object.keys(todayTotals).length > 0) || seriesByMetric.size > 0 || sessions.length > 0 || workouts.length > 0;
   const errorMessage = current?.error === "denied" ? copy.denied : data ? copy.stale : copy.error;
 
+  const previous = source !== "archive" && data?.previous_heart_rate;
+  const heartHistory = previous ? (
+    <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-theme-secondary">
+      <p>{copy.lastHeart} · <time dateTime={previous.at}>{date.format(new Date(previous.at))}</time></p>
+      <Button type="button" variant="outline" onClick={() => setPeriod(previous.period)}>
+        {copy.changeRange} {copy.periods[previous.period]}
+      </Button>
+    </div>
+  ) : undefined;
+
   function card(metric: ActivityMetric) {
     return <MetricCard key={metric} metric={metric} series={seriesByMetric.get(metric) ?? []}
       sessions={sessions} period={period} timezone={timezone} copy={copy} language={language} loading={!ready}
+      history={metric === "heart_rate" ? heartHistory : undefined}
       todayTotal={todayTotals?.[metric]} />;
   }
 
@@ -375,6 +388,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
           </time>
         </p>}
       </details>
+      {data && <SyncDiagnostics reports={data.sync_reports ?? []} language={language} timezone={timezone} />}
       {current?.error && <div className="glass-panel space-y-3 rounded-xl p-4 text-sm text-theme-primary" role="status">
         <p>{errorMessage}</p>
         <Button type="button" variant="outline" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</Button>
@@ -382,6 +396,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
       {ready && data && !hasData && <p className="glass-panel rounded-xl p-4 text-sm text-theme-secondary" role="status">
         {copy.empty}
       </p>}
+      {ready && !hasData && previous && card("heart_rate")}
       {(!ready || hasData) && <div className="grid gap-3 lg:grid-cols-2">{visibleMetrics.map(card)}</div>}
       {workouts.length > 0 && <section className="glass-panel rounded-2xl p-4 sm:p-5" aria-label={copy.workouts}>
         <h2 className="font-semibold text-theme-primary">{copy.workouts}</h2>

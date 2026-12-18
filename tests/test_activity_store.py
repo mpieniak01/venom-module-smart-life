@@ -341,3 +341,28 @@ def test_uses_local_day_of_waking_and_respects_daylight_saving(tmp_path):
         "2026-03-28T23:00:00.000000+00:00",
         "2026-03-29T22:00:00.000000+00:00",
     ]
+
+
+def test_missing_heart_rate_points_to_last_synced_day(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-17T05:49:00")
+    write(
+        path,
+        record("heart_rate", "health_connect", "2026-12-10T21:57:00", 72),
+        record("heart_rate", "health_connect", "2026-12-18T08:00:00", 68),
+        record("heart_rate", "archive", "2026-12-16T08:00:00", 70),
+        record("spo2", "health_connect", "2026-12-17T04:58:00", 98),
+    )
+    for period in ("24h", "7d"):
+        data = activity_data(path, period, "Europe/Warsaw", now)
+        assert data["previous_heart_rate"] == {
+            "at": "2026-12-10T21:57:00.000000+00:00",
+            "period": "30d",
+        }
+        assert not any(
+            s["metric"] == "heart_rate" and s["source"] == "health_connect"
+            for s in data["series"]
+        )
+    history = activity_data(path, "30d", "Europe/Warsaw", now)
+    assert "previous_heart_rate" not in history
+    assert any(s["metric"] == "heart_rate" for s in history["series"])

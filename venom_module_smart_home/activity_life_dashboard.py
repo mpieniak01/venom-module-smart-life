@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
@@ -153,6 +154,7 @@ class SyncBatch:
     revision: int
     records: list[ActivityRecord]
     deleted: list[tuple[str, str]]
+    data: dict[str, Any]
 
 
 def _sleep_details(item: _Sleep) -> tuple[datetime, float | None, list[dict[str, str]]]:
@@ -179,11 +181,53 @@ def _sleep_details(item: _Sleep) -> tuple[datetime, float | None, list[dict[str,
     return start, asleep_seconds / 60 if has_known_stage else None, stages
 
 
+def _log_heart_delivery(data: dict[str, Any]) -> None:
+    # Never log measurement values or untrusted sender text.
+    def counter(value: object) -> int | None:
+        return value if type(value) is int and 0 <= value < 2**63 else None
+
+    def timestamp(value: object) -> str | None:
+        if not isinstance(value, str) or len(value) > 48:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+            if parsed.tzinfo is None:
+                return None
+            return parsed.astimezone(UTC).isoformat()
+        except (ValueError, OverflowError):
+            return None
+
+    diagnostics = data.get("_diagnostics")
+    entry = diagnostics.get("heart_rate") if isinstance(diagnostics, dict) else None
+    info = entry if isinstance(entry, dict) else {}
+    permission = info.get("permission_granted")
+    samples = data.get("heart_rate")
+    logging.getLogger("uvicorn.error").info(
+        "activity_sync sequence=%s heart_rate_present=%s samples=%s "
+        "diagnostics=%s permission=%s raw=%s filtered=%s read_error=%s "
+        "raw_max_time=%s raw_latest_modified_time=%s last_sync=%s",
+        counter(data.get("sequence")),
+        "heart_rate" in data,
+        len(samples) if isinstance(samples, list) else None,
+        isinstance(entry, dict),
+        permission if isinstance(permission, bool) else None,
+        counter(info.get("raw_record_count")),
+        counter(info.get("filtered_record_count")),
+        bool(info.get("error")) if info else None,
+        timestamp(info.get("raw_max_time")),
+        timestamp(info.get("raw_latest_modified_time")),
+        timestamp(info.get("last_sync")),
+    )
+
+
 def parse_sync(body: bytes, zone: ZoneInfo, generation: int) -> SyncBatch | None:
     data = json.loads(body)
     if not isinstance(data, dict) or data.get("source") != "health_connect":
         raise ValueError("Unsupported source")
-    if data.get("test") is True or not (
+    if data.get("test") is True:
+        return None
+    _log_heart_delivery(data)
+    if not {"sequence", "timestamp"} <= data.keys() and not (
         data.keys() & (_RAW_METRICS.keys() | {"daily_totals", "deleted_records"})
     ):
         return None
@@ -291,4 +335,4 @@ def parse_sync(body: bytes, zone: ZoneInfo, generation: int) -> SyncBatch | None
         for item in payload.deleted_records
         if item.type in _RAW_METRICS
     ]
-    return SyncBatch(generation, payload.sequence, revision, records, deleted)
+    return SyncBatch(generation, payload.sequence, revision, records, deleted, data)

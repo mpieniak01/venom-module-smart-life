@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.testclient import TestClient
 
+from venom_module_smart_home import activity_diagnostics
 from venom_module_smart_home.activity_store import activity_data
 from venom_module_smart_home.api import activity_sync
 
@@ -290,14 +291,14 @@ def test_retry_can_succeed_after_storage_failure(receiver, monkeypatch):
         1,
         {"date": "2026-01-03", "distance_meters": 1500},
     )
-    original = activity_sync.upsert_records
+    original = activity_diagnostics.upsert_records
 
     def fail(connection, records):
         original(connection, records)
         raise sqlite3.OperationalError("storage failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(activity_sync, "upsert_records", fail)
+        patch.setattr(activity_diagnostics, "upsert_records", fail)
         assert _post(client, payload).status_code == 503
     assert activity_data(db, "all", "Europe/Warsaw")["series"] == []
     assert _post(client, payload).status_code == 204
@@ -576,3 +577,74 @@ def test_empty_wait_and_out_of_scope_health_data_are_not_stored(receiver):
     assert _post(client, {"source": "health_connect", "writeback": {}}).status_code == 204
     assert _post(client, {"source": "health_connect", "nutrition": [{}]}).status_code == 204
     assert not db.exists()
+
+
+def test_heart_delivery_diagnostics_log_safe_metadata(receiver, caplog):
+    client, db = receiver
+    caplog.set_level("INFO", logger="uvicorn.error")
+    payload = _envelope("2026-01-03T11:00:00Z", 20)
+    payload["_diagnostics"] = {"heart_rate": {
+        "permission_granted": True, "raw_record_count": 8, "filtered_record_count": 0,
+        "raw_max_time": "2026-01-03T09:00:00+01:00",
+        "raw_latest_modified_time": "2026-01-03T08:03:00Z",
+        "last_sync": "2026-01-03T10:00:00Z",
+        "error": "private text",
+    }}
+    assert _post(client, payload).status_code == 204
+    assert "heart_rate_present=False samples=None" in caplog.text
+    assert "permission=True raw=8 filtered=0 read_error=True" in caplog.text
+    assert "raw_max_time=2026-01-03T08:00:00+00:00" in caplog.text
+    assert "raw_latest_modified_time=2026-01-03T08:03:00+00:00" in caplog.text
+    assert "last_sync=2026-01-03T10:00:00+00:00" in caplog.text
+    assert activity_data(db, "24h", "UTC")["sync_reports"][0]["rows"][0]["raw"] == 8
+    caplog.clear()
+    payload["_diagnostics"] = {"heart_rate": {
+        "raw_record_count": "private text", "raw_max_time": "private text",
+        "last_sync": "2026-01-03T10:00:00",
+    }}
+    payload["heart_rate"] = [{"time": "2026-01-03T08:00:00Z", "bpm": 76, "uuid": "private id"}]
+    assert _post(client, payload).status_code == 204
+    assert "heart_rate_present=True samples=1" in caplog.text
+    assert "raw_max_time=None raw_latest_modified_time=None last_sync=None" in caplog.text
+    assert "private" not in caplog.text
+    assert "bpm" not in caplog.text
+
+
+def test_delivery_reports_format_sources_skips_and_retention(receiver):
+    client, db = receiver
+    moment = "2026-01-03T11:00:00Z"
+    payload = _envelope(moment, 7, {"date": "2026-01-03", "distance_meters": 10, "new": 1})
+    payload.update({
+        "heart_rate": [{"time": moment, "bpm": 83, "uuid": "privateUUID",
+                        "source": "com.xiaomi.wearable", "extra": "privateValue"}],
+        "backfill": True, "window_start": moment, "window_end": moment, "window_complete": True,
+        "pulseV2": [{"timestamp": moment, "samples": [{"value": 999}],
+                     "source": "android", "private key": None}],
+        "weight": [{"no_uuid": 1}],
+        "_diagnostics": {"heart_rate": {"raw_record_count": 8, "filtered_record_count": 1,
+                         "raw_max_time": moment}, "speed": {"error": "privateError",
+                         "permission_granted": False, "raw_max_time": "invalid"}},
+    })
+    for saved in (1, 0):
+        assert _post(client, payload).status_code == 204
+        report = activity_data(db, "24h", "UTC")["sync_reports"][0]
+        assert "private" not in json.dumps(report)
+        rows = {r["key"]: r for r in report["rows"]}
+        heart = rows["heart_rate"]
+        assert heart["saved"] == saved and heart["recognized"] == heart["received"] == 1
+        assert heart["origins"] == {"mi_fitness": 1} and "?extra" in heart["fields"]
+        assert heart["first"] == heart["last"] == heart["raw_latest"]
+        assert not {"backfill", "window_start", "window_end", "window_complete"}.intersection(rows)
+        assert rows["pulseV2"]["metric"] is None
+        assert rows["pulseV2"]["origins"] == {"android": 1}
+        assert "?samples[]" in rows["pulseV2"]["fields"]
+        assert rows["weight"]["recognized"] == 0
+        assert rows["daily_totals.distance_meters"]["saved"] == saved
+        assert rows["daily_totals.new"]["metric"] is None
+        assert rows["speed"]["denied"] and rows["speed"]["error"]
+    for seq in range(8, 41):
+        assert _post(client, {"source": "health_connect", "timestamp": moment,
+                              "sequence": seq, "future": [{}]}).status_code == 204
+    reports = activity_data(db, "24h", "UTC")["sync_reports"]
+    assert len(reports) == 32 and reports[0]["sequence"] == 40
+    assert reports[-1]["sequence"] == 9

@@ -1644,3 +1644,56 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   assert.equal(imageButton.getAttribute("aria-expanded"), "true");
   assert.equal(document.activeElement, imageButton);
 });
+
+
+test("opens the last available heart rate range without mixing old points into the current chart", async (t) => {
+  t.after(cleanup);
+  mockWithoutWeather(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const period = new URL(path, "http://localhost").searchParams.get("period");
+    const payload = await activityResponse(period, 72).json();
+    if (period !== "30d") {
+      payload.series = payload.series.filter(item => item.metric !== "heart_rate");
+      payload.previous_heart_rate = { at: "2026-12-03T08:30:00Z", period: "30d" };
+    }
+    return Response.json(payload);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  const button = await screen.findByRole("button", { name: "Zmień zakres na 30 dni" });
+  assert.equal(screen.queryByRole("img", { name: "Tętno" }), null);
+  assert.ok(screen.getByText(/^Ostatni pomiar tętna z Health Connect/));
+  fireEvent.click(button);
+  assert.ok(await screen.findByRole("img", { name: "Tętno" }));
+  assert.equal(screen.getByRole("combobox", { name: "Zakres aktywności" }).value, "30d");
+});
+
+test("shows sender filtering and unknown fields for separate sync deliveries", async t => {
+  t.after(cleanup);
+  mockWithoutWeather(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const period = new URL(path, "http://localhost").searchParams.get("period");
+    const payload = await activityResponse(period, 72).json();
+    const row = { received: 0, recognized: 0, saved: 0, deleted: 0, fields: [], origins: {} };
+    payload.sync_reports = [
+      { sequence: 10, at: "2026-12-03T09:00:00Z", rows: [
+        { ...row, key: "heart_rate", metric: "heart_rate", raw: 20, filtered: 0 },
+      ] },
+      { sequence: 9, at: "2026-12-03T08:00:00Z", rows: [
+        { ...row, key: "pulse_v2", metric: null, received: 2, fields: ["?beats"], origins: { android: 2 } },
+      ] },
+    ];
+    return Response.json(payload);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  fireEvent.click(await screen.findByText("Diagnostyka synchronizacji"));
+  const table = within(screen.getByRole("table", { name: "Diagnostyka synchronizacji" }));
+  assert.ok(table.getByText(/Odfiltrowano na telefonie · 20/));
+  fireEvent.change(screen.getByRole("combobox", { name: "Paczka" }), { target: { value: "2026-12-03T08:00:00Z" } });
+  assert.ok(table.getByText("pulse_v2"));
+  assert.ok(table.getByText("?beats"));
+  assert.ok(table.getByText("Android · 2"));
+});
