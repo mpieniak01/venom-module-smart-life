@@ -41,11 +41,22 @@ export type SleepSession = ActivityProvenance & {
   score?: number | null;
 };
 
+export type SyncRow = {
+  key: string; metric: string | null; fields: string[]; origins: Record<string, number>;
+  received: number; recognized: number; saved: number; deleted: number;
+  first: string | null; last: string | null; raw_latest: string | null;
+  raw: number | null; filtered: number | null; outside: number | null;
+  error: boolean; denied: boolean;
+};
+export type SyncReport = { sequence: number; at: string; rows: SyncRow[]; truncated: boolean };
+
 export type ActivityData = {
+  sync_reports?: SyncReport[];
   period: ActivityPeriod;
   timezone: string;
   last_measurement_at: string | null;
   last_imported_at?: string | null;
+  previous_heart_rate?: { at: string; period: ActivityPeriod };
   last_synced_at?: string | null;
   series: ActivitySeries[];
   today_totals?: Partial<Record<ActivityMetric, ActivityTotal>>;
@@ -65,6 +76,8 @@ const messages = {
   pl: {
     tab: "Aktywność użytkownika", shortTab: "Aktywność", range: "Zakres aktywności", loading: "Wczytywanie danych…",
     error: "Nie udało się odczytać danych aktywności.", retry: "Spróbuj ponownie",
+    lastHeart: "Ostatni pomiar tętna z Health Connect",
+    changeRange: "Zmień zakres na",
     empty: "Brak danych dla wybranego okresu i źródła.", latest: "Ostatni pomiar w bazie",
     synced: "Ostatnia synchronizacja z telefonu", lastRead: "Ostatni odczyt panelu", noSync: "Brak dostawy", imported: "Ostatni import",
     stale: "Błąd odświeżania. Wyświetlam dane z ostatniego udanego odczytu.",
@@ -91,6 +104,8 @@ const messages = {
   en: {
     tab: "User activity", shortTab: "Activity", range: "Activity range", loading: "Loading activity…",
     error: "Activity data could not be loaded.", retry: "Try again",
+    lastHeart: "Last heart rate from Health Connect",
+    changeRange: "Change range to",
     empty: "No data for the selected range and source.", latest: "Latest stored measurement",
     synced: "Last sync from phone", lastRead: "Last successful panel read", noSync: "No delivery yet", imported: "Latest import",
     stale: "Refresh failed. Showing data from the last successful read.",
@@ -117,6 +132,8 @@ const messages = {
   de: {
     tab: "Nutzeraktivität", shortTab: "Aktivität", range: "Zeitraum", loading: "Aktivitätsdaten werden geladen…",
     error: "Aktivitätsdaten konnten nicht geladen werden.", retry: "Erneut versuchen",
+    lastHeart: "Letzte Herzfrequenz aus Health Connect",
+    changeRange: "Zeitraum ändern auf",
     empty: "Keine Daten für den gewählten Zeitraum und die Quelle.", latest: "Letzte gespeicherte Messung",
     synced: "Letzte Synchronisierung vom Handy", lastRead: "Letzter erfolgreicher Abruf", noSync: "Noch keine Übertragung", imported: "Letzter Import",
     stale: "Aktualisierung fehlgeschlagen. Die Daten stammen vom letzten erfolgreichen Abruf.",

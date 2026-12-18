@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import sqlite3
 from pathlib import Path
@@ -16,13 +17,12 @@ from venom_core.core.module_data_policy import (
     resolve_module_state_path,
 )
 
+from ..activity_diagnostics import store_delivery
 from ..activity_life_dashboard import SyncBatch, parse_sync
 from ..activity_store import (
     activity_timezone_name,
-    live_records,
     open_store,
     record_health_deletions,
-    upsert_records,
 )
 
 SYNC_PATH = "/api/v1/smart-home/activity/sync"
@@ -53,11 +53,10 @@ def _store(batch: SyncBatch) -> None:
     ensure_module_mutation_allowed(module_id="smart_home", operation_name="activity_sync")
     path = resolve_module_state_path(module_id="smart_home", file_name="activity.sqlite3")
     with open_store(path) as connection:
-        record_health_deletions(
+        saved = record_health_deletions(
             connection, batch.deleted, batch.generation, batch.sequence, batch.revision
         )
-        live = live_records(connection, batch.records, batch.generation, batch.sequence)
-        upsert_records(connection, live)
+        store_delivery(connection, batch, saved)
 
 
 def _signing_secret() -> bytes:
@@ -103,13 +102,15 @@ def create_app() -> FastAPI:
         try:
             batch = await run_in_threadpool(parse_sync, body, zone, generation)
         except (ValueError, OverflowError) as exc:
+            logging.getLogger("uvicorn.error").warning("activity_sync rejected status=422")
             raise _error(422, "invalid_activity_snapshot") from exc
-        if batch is not None and (batch.records or batch.deleted):
+        if batch is not None:
             try:
                 await run_in_threadpool(_store, batch)
             except PermissionError as exc:
                 raise _error(403, "activity_mutation_disabled") from exc
             except (OSError, sqlite3.Error, ValueError) as exc:
+                logging.getLogger("uvicorn.error").warning("activity_sync storage status=503")
                 raise _error(503, "activity_storage_unavailable") from exc
         return Response(status_code=204, headers=_NO_STORE)
 

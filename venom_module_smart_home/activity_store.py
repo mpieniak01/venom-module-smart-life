@@ -152,10 +152,11 @@ def record_health_deletions(
     generation: int,
     sequence: int,
     revision: int,
-) -> None:
+) -> int:
     """Remember removals so delayed phone deliveries cannot recreate an older record."""
+    saved = 0
     for metric, identifier in deletions:
-        connection.execute(
+        cursor = connection.execute(
             """
             INSERT INTO activity_health_deletions
                 (metric, external_id, revision, sequence, generation)
@@ -168,6 +169,7 @@ def record_health_deletions(
             """,
             (metric, identifier, revision, sequence, generation),
         )
+        saved += cursor.rowcount
         # Sample identifiers can include a timestamp suffix on the original record ID.
         connection.execute(
             """
@@ -191,6 +193,7 @@ def record_health_deletions(
                 "sequence": sequence,
             },
         )
+    return saved
 
 
 def live_records(
@@ -648,6 +651,9 @@ def _database_connection(path: Path) -> sqlite3.Connection:
     return connection
 
 
+SYNC_WINDOW_FIELDS = {"backfill", "window_start", "window_end", "window_complete"}
+
+
 def activity_data(
     path: Path, period: str, timezone: str, now: datetime | None = None
 ) -> dict[str, Any]:
@@ -674,6 +680,29 @@ def activity_data(
             return data
         if version not in (1, 2, _SCHEMA_VERSION):
             raise ValueError(f"Unsupported activity database version: {version}")
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity_sync_reports'"
+        ).fetchone():
+            data["sync_reports"] = [
+                json.loads(row[0]) for row in connection.execute(
+                    "SELECT summary FROM activity_sync_reports ORDER BY id DESC LIMIT 32"
+                )
+            ]
+            from .activity_diagnostics import public_key
+
+            # Older reports counted backfill envelope fields as skipped samples.
+            for report in data["sync_reports"]:
+                report["rows"] = [
+                    row for row in report["rows"] if row["key"] not in SYNC_WINDOW_FIELDS
+                ]
+                for row in report["rows"]:
+                    key = row["key"]
+                    daily = key.startswith("daily_totals.")
+                    row["key"] = public_key(key.removeprefix("daily_totals."), daily)
+                    row["fields"] = sorted({
+                        "?" if f.startswith("?") and f not in {"?[]", "?{}"} else f
+                        for f in row.get("fields", [])
+                    })
         measured_metrics = (*_UNITS, *_SHORT_SAMPLE_METRICS, "workout")
         placeholders = ",".join("?" for _ in measured_metrics)
         sample_placeholders = ",".join("?" for _ in _SHORT_SAMPLE_METRICS)
@@ -689,6 +718,24 @@ def activity_data(
         groups, health_origins, synced_samples = _buckets(_read_buckets(connection, window), window)
         if window.short:
             data["today_totals"] = _read_today_totals(connection, window)
+        if period != "today" and not groups.get(("heart_rate", "health_connect")):
+            last_heart = connection.execute(
+                """
+                SELECT MAX(start_at) FROM activity_records
+                WHERE metric = 'heart_rate' AND source = 'health_connect'
+                    AND day IS NULL AND value IS NOT NULL AND start_at <= ?
+                """,
+                (_utc_iso(window.now),),
+            ).fetchone()[0]
+            if last_heart:
+                measured_day = datetime.fromisoformat(last_heart).astimezone(window.zone).date()
+                age = (window.today - measured_day).days
+                data["previous_heart_rate"] = {
+                    "at": last_heart,
+                    "period": next(
+                        (key for key in ("7d", "30d", "90d") if age < _PERIOD_DAYS[key]), "all"
+                    ),
+                }
         data["last_measurement_at"] = latest
         data["last_imported_at"] = connection.execute(
             "SELECT MAX(imported_at) FROM activity_records WHERE source != 'health_connect'"
