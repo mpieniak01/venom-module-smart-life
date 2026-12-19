@@ -213,9 +213,14 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Automatyzacje" }));
   const card = within(await screen.findByRole("region", { name: device.name }));
-  const [stream] = sources.filter(item => item.url === api + "/automations/events");
-  assert.ok(stream);
+  const stream = await waitFor(() => {
+    const source = sources.find(item => item.url === api + "/automations/events" && !item.closed);
+    assert.equal(typeof source?.onmessage, "function");
+    return source;
+  });
 
+  // Advance the countdown at exact boundaries, independent of CI scheduling.
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const serverTime = Date.now() + 3_600_000;
   const deadline = new Date(serverTime + 1_500).toISOString();
   const publish = runs => act(() => stream.onmessage({
@@ -230,8 +235,15 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   assert.equal(card.getByText("Zapisany termin powrotu do Auto").nextElementSibling
     .querySelector("time").dateTime, deadline);
   assert.equal(timer.textContent, "2 s");
-  await waitFor(() => assert.equal(timer.textContent, "1 s"));
-  await waitFor(() => assert.equal(timer.textContent, "0 s"), { timeout: 2500 });
+  act(() => t.mock.timers.tick(499));
+  assert.equal(timer.textContent, "2 s");
+  act(() => t.mock.timers.tick(1));
+  assert.equal(timer.textContent, "1 s");
+  act(() => t.mock.timers.tick(999));
+  assert.equal(timer.textContent, "1 s");
+  act(() => t.mock.timers.tick(1));
+  assert.equal(timer.textContent, "0 s");
+  t.mock.timers.reset();
   assert.ok(card.getByText("Oczekuje na potwierdzenie powrotu do Auto"));
   assert.equal(card.queryByText("Powrót do Auto potwierdzony"), null);
 
@@ -252,6 +264,6 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   assert.ok(reopened);
   await waitFor(() => assert.equal(requests.length, 4));
 
-  fireEvent.click(screen.getByRole("tab", { name: "Urządzenia" }));
+  await act(async () => fireEvent.click(screen.getByRole("tab", { name: "Urządzenia" })));
   assert.equal(reopened.closed, true);
 });

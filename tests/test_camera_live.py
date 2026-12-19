@@ -15,7 +15,9 @@ def executable(path: Path, code: str) -> str:
     return str(path)
 
 
-def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_closes(tmp_path):
+def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_closes(
+    tmp_path, monkeypatch,
+):
     camera = executable(
         tmp_path / "camera",
         "import sys\n"
@@ -43,8 +45,18 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
                     assert b"\xff\xd8initial\xff\xd9" in await anext(first)
                     async with aclosing(live.stream()) as second:
                         assert b"\xff\xd8initial\xff\xd9" in await anext(second)
+                        preview = live._preview
+                        assert preview is not None
+                        waiting = asyncio.Event()
+                        next_frame = preview.next_frame
+
+                        async def observe_frame(after):
+                            waiting.set()
+                            return await next_frame(after)
+
+                        monkeypatch.setattr(preview, "next_frame", observe_frame)
                         pending = asyncio.create_task(live.snapshot(fallback))
-                        await asyncio.sleep(0)
+                        await waiting.wait()
                         await live.move("left", fallback)
                         assert b"\xff\xd8left\xff\xd9" in await anext(second)
                         assert await pending == b"\xff\xd8left\xff\xd9"

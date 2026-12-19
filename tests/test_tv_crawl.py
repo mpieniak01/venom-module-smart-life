@@ -1,5 +1,6 @@
 import asyncio
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -14,7 +15,14 @@ def test_partition():
     assert q == [["movie", "2020-01-03", "2020-01-03", 1], ["movie", "2020-01-01", "2020-01-02", 1]]
 
 
-def test_resume_throttle_and_invalidate(tmp_path, monkeypatch):
+@pytest.fixture
+def crawl_now(monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(crawl, "time", SimpleNamespace(time=lambda: now))
+    return now
+
+
+def test_resume_throttle_and_invalidate(tmp_path, monkeypatch, crawl_now):
     path = tmp_path / "test.sqlite"
 
     def reset():
@@ -25,7 +33,7 @@ def test_resume_throttle_and_invalidate(tmp_path, monkeypatch):
 
     with store.database(path, write=True) as db:
         store.put(db, "subscriptions", [8])
-        store.put(db, "sync", time.time())
+        store.put(db, "sync", crawl_now)
     calls = []
 
     async def fetch(self, session, route, params):
@@ -57,7 +65,7 @@ def test_resume_throttle_and_invalidate(tmp_path, monkeypatch):
     with pytest.raises(httpx.HTTPStatusError):
         step()
     retry = reset()
-    assert retry["next"] > time.time() + 1790 and retry["queue"] == first["queue"]
+    assert retry["next"] == crawl_now + 1800 and retry["queue"] == first["queue"]
 
     async def clear(*args):
         with store.database(path, write=True) as db:
@@ -70,21 +78,22 @@ def test_resume_throttle_and_invalidate(tmp_path, monkeypatch):
         assert store.get(db, "crawl") is None
 
 
-def test_complete(tmp_path, monkeypatch):
+def test_complete(tmp_path, monkeypatch, crawl_now):
+    started = crawl_now - 120
     path = tmp_path / "test.sqlite"
     with store.database(path, write=True) as db:
         store.put(db, "subscriptions", [8])
-        store.put(db, "sync", time.time())
+        store.put(db, "sync", crawl_now)
         store.put(
             db,
             "crawl",
-            {"started": time.time(), "pages": 10, "queue": [["tv", "2020-01-01", "2020-01-03", 2]]},
+            {"started": started, "pages": 10, "queue": [["tv", "2020-01-01", "2020-01-03", 2]]},
         )
     monkeypatch.setattr(crawl.TMDB, "catalog_page", AsyncMock(return_value=([], 2)))
     asyncio.run(crawl.step(path, "fake"))
     with store.database(path) as db:
         state = store.get(db, "crawl")
-        assert not state["queue"] and state["next"] > time.time() + 86000
+        assert not state["queue"] and state["next"] == started + store.DAY
 
 
 @pytest.mark.parametrize("removed", [True, False])
