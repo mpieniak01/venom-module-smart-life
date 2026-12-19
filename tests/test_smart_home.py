@@ -578,6 +578,7 @@ def test_device_details_only_return_configured_readings(smart_home_client):
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json() == {
+        "vacuum_map": None,
         "state": "on", "last_changed": "2026-12-03T08:30:00+00:00", "last_updated": None,
         "color_mode": "rgb", "effect": "Color",
         "readings": [
@@ -1385,3 +1386,37 @@ def test_execution_stream_reads_saved_deadline_and_pushes_committed_states(smart
         assert store.current_runs() == []
 
     run(check())
+
+
+def test_map_route_only_for_configured_robot(smart_home_client, monkeypatch):
+    from venom_module_smart_home.xiaomi import maps
+    from venom_module_smart_home.xiaomi.session import LoginRequired
+
+    client, home = smart_home_client
+    entity = "vacuum.xiaomi_de_123_ov51gl"
+    path = smart_home.CONFIG_DIR / "smart-home.json"
+    assert client.get(f"{ROOT}/{entity}/map").status_code == 404
+    assert client.get(f"{ROOT}/{LIGHT}/map").status_code == 404
+    path.write_text(path.read_text().replace(VACUUM, entity))
+    url = f"{ROOT}/{entity}/map"
+    assert client.get(url).status_code == 503
+    ref = '{"obj_name":"42/123/0"}'
+    home["detail_states"] = {"sensor.xiaomi_de_123_ov51gl_map_obj_name_p_10_1": {"state": ref}}
+    calls = []
+
+    def read(device, state):
+        calls.append((device, state))
+        if len(calls) == 2:
+            raise LoginRequired
+        if len(calls) == 3:
+            raise ValueError("private-url")
+        return {"rooms": []}
+
+    monkeypatch.setattr(maps, "read_map", read)
+    res = client.get(url)
+    assert res.json() == {"rooms": []}
+    assert "no-store" in res.headers["cache-control"]
+    assert calls == [(entity, ref)]
+    assert client.get(url).status_code == 409
+    assert client.get(url).json() == {"detail": "map_fetch_failed"}
+    assert not home["commands"]

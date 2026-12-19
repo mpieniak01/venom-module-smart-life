@@ -28,6 +28,7 @@ from venom_core.core.module_data_policy import (
 from ..activity_scheduler import monitor_phone
 from ..automation_models import PURIFIER_LEVEL_MAX, PURIFIER_LEVEL_MIN, Level
 from ..home_store import SceneConflict, SceneNotFound, SceneStore, StoredScene
+from ..vacuum_map import MapSummary, map_sensors, summarize
 from .activity import router as activity_router
 from .automation_gateway import NumberId, PurifierAutomationConfig
 from .automation_runtime import manual_device_control
@@ -305,6 +306,7 @@ class InfoReading(Measurement):
 
 
 class DeviceInfo(BaseModel):
+    vacuum_map: MapSummary | None = None
     state: str
     last_changed: str | None = None
     last_updated: str | None = None
@@ -791,6 +793,32 @@ async def list_devices(response: Response) -> list[DeviceState]:
         return await asyncio.gather(*(read_device(client, device) for device in config.devices))
 
 
+@router.get("/devices/{entity_id}/map")
+async def vacuum_plan(entity_id: EntityId, response: Response) -> dict:
+    config, token = load_config()
+    device = configured_device(config, entity_id)
+    sensors = map_sensors(device.entity_id)
+    if not sensors:
+        raise HTTPException(404, detail="map_unsupported")
+    response.headers["Cache-Control"] = "private, no-store"
+    async with home_assistant_client(token) as client:
+        state, _ = await read_entity(client, sensors[3])
+    if not state or state in {"unknown", "unavailable"}:
+        raise HTTPException(503, detail="map_reference_missing")
+    try:
+        from ..xiaomi.maps import read_map
+        from ..xiaomi.session import LoginRequired
+    except ImportError:
+        raise HTTPException(503, detail="map_dependency_missing") from None
+    try:
+        return await asyncio.to_thread(read_map, device.entity_id, state)
+    except LoginRequired:
+        raise HTTPException(409, detail="xiaomi_login_required") from None
+    except Exception:
+        # Never expose signed URLs, account identifiers or upstream exception messages.
+        raise HTTPException(502, detail="map_fetch_failed") from None
+
+
 @router.get("/devices/{entity_id}/details")
 async def device_info(entity_id: EntityId, response: Response) -> DeviceInfo:
     config, token = load_config()
@@ -800,13 +828,29 @@ async def device_info(entity_id: EntityId, response: Response) -> DeviceInfo:
         return await read_device_info(client, device)
 
 
+async def read_map_metadata(client: httpx.AsyncClient, entity: str) -> MapSummary | None:
+    sensors = map_sensors(entity)
+    if not sensors:
+        return None
+
+    async def optional_state(sensor: str) -> str:
+        try:
+            return (await asyncio.wait_for(read_snapshot(client, sensor), timeout=1)).state
+        except (HTTPException, TimeoutError):
+            return ""
+
+    return summarize(await asyncio.gather(*(optional_state(sensor) for sensor in sensors)))
+
+
 async def read_device_info(client: httpx.AsyncClient, device: DeviceConfig) -> DeviceInfo:
-    primary, *readings = await asyncio.gather(
+    metadata, primary, *readings = await asyncio.gather(
+        read_map_metadata(client, device.entity_id),
         read_snapshot(client, device.entity_id),
         *(read_snapshot(client, entry.entity_id) for entry in device.details),
     )
     light_attrs = primary.attributes if device.entity_id.startswith("light.") else {}
     return DeviceInfo(
+        vacuum_map=metadata,
         state=primary.state,
         last_changed=primary.last_changed,
         last_updated=primary.last_updated,

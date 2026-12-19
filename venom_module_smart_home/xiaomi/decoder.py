@@ -1,0 +1,84 @@
+# Adapted from letitbe-dull/xiaomi-vac (MIT, see LICENSE).
+"""Decrypt a Xiaomi "version 2" JSON-enveloped cloud map blob.
+
+Bypasses `vacuum_map_parser_xiaomi.aes_decryptor.decrypt()`, which is broken
+for every model in `_XIAOMI_JSON_MAP_PROFILES` (map_parsers.py): it uses the
+full MIoT model string (always 20 chars for this family, e.g.
+"xiaomi.vacuum.ov42gl") directly as the AES key, which pycryptodome rejects
+outright (`ValueError: Incorrect AES key length`). It also never unwraps the
+`{"version":2,"data":"<base64>"}` envelope this cloud endpoint returns before
+handing bytes to AES — it expects a bare hex-ciphertext string instead.
+
+Reverse-engineered 2026-07-31 from the real Xiaomi Home Android app's
+dynamically-downloaded RN plugin (`com.xiaomi.robovac` bundle, readable
+un-minified crypto section): the AES key is derived from only the model
+string's LAST 16 characters (`Device.model.slice(-16)` in the app's JS) —
+exactly one AES-128 key length, unlike the raw 20-char string. Verified
+against a real captured blob for xiaomi.vacuum.ov42gl (produced valid JSON
+map data end to end).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import zlib
+
+from Crypto.Cipher import AES
+from Crypto.Util.Padding import pad, unpad
+
+_IV = b"ABCDEF1234123412"
+
+
+_MAX_JSON_BYTES = 16 * 1024 * 1024
+
+
+def _decompress(payload: bytes) -> bytes:
+    stream = zlib.decompressobj()
+    result = stream.decompress(payload, _MAX_JSON_BYTES + 1)
+    if not stream.eof or len(result) > _MAX_JSON_BYTES:
+        raise ValueError("Invalid or oversized map")
+    return result
+
+
+def decrypt_xiaomi_json_map(raw: bytes, model: str, device_id: str) -> str:
+    """Decrypt+decompress a version-2 Xiaomi cloud map blob to its JSON text.
+
+    `raw` is the exact bytes downloaded from the cloud map URL: a JSON
+    envelope `{"version":2,"data":"<base64 ciphertext>"}`. Raises ValueError/
+    KeyError/zlib.error/UnicodeDecodeError on anything that doesn't match
+    this shape or fails to decrypt — callers should treat any exception here
+    as "undecryptable blob", same as an upstream decrypt failure.
+    """
+    try:
+        envelope = json.loads(raw)
+    except json.JSONDecodeError:
+        try:
+            return _decompress(base64.b64decode(raw, validate=True)).decode("utf-8")
+        except (ValueError, zlib.error):
+            pass
+        raise
+    if envelope.get("version") != 2:
+        raise ValueError(f"unsupported xiaomi map blob version: {envelope.get('version')!r}")
+
+    ciphertext = base64.b64decode(envelope["data"])
+    return decrypt_with_model_key(ciphertext, model, device_id).decode("utf-8")
+
+
+def decrypt_with_model_key(ciphertext: bytes, model: str, device_id: str) -> bytes:
+    """AES-CBC decrypt and zlib-decompress with the key derived from model and device id.
+
+    @param ciphertext: the raw AES ciphertext.
+    @param model: full model string; its last 16 characters seed the key.
+    @param device_id: the cloud device id.
+    @returns: the decompressed plaintext bytes.
+    @throws ValueError: on a wrong key length or bad padding; zlib.error on a bad stream.
+    """
+    model_key = model[-16:].encode("latin1")
+    original_work = model_key + device_id.encode("latin1")
+    enc_key = AES.new(model_key, AES.MODE_CBC, _IV).encrypt(pad(original_work, AES.block_size))
+    decrypt_key = hashlib.md5(enc_key).digest()
+
+    plaintext = unpad(AES.new(decrypt_key, AES.MODE_CBC, _IV).decrypt(ciphertext), AES.block_size)
+    return _decompress(plaintext)
