@@ -450,6 +450,7 @@ test("opens live device details from the name and carries the device to history"
     if (path.endsWith("/details")) return Response.json({
       state: "docked", last_changed: "2026-12-03T08:30:00Z", last_updated: null,
       color_mode: null, effect: null,
+      vacuum_map: { active: "Plan A", rooms: ["A", "B"], backups: 1, map_reference: true, route_reference: false },
       readings: [{ entity_id: "sensor.battery", name: "Akumulator", state: "100", unit: "%" }],
     });
     return Response.json([]);
@@ -462,6 +463,9 @@ test("opens live device details from the name and carries the device to history"
   const dialog = await screen.findByRole("dialog", { name: "H40" });
   await within(dialog).findByText("100 %");
   assert.ok(within(dialog).getByText("Akumulator"));
+  assert.ok(within(dialog).getByText("Plan A"));
+  assert.ok(within(dialog).getByText("2 · A, B"));
+  assert.match(within(dialog).getByText("Odnośnik do trasy").parentElement.textContent, /Brak danych/);
   assert.ok(within(dialog).getByText("Ostatnia zmiana stanu"));
   assert.ok(paths.some(path => path.endsWith("/vacuum.test/details")));
 
@@ -1761,4 +1765,66 @@ test("shows Wi-Fi heart-rate results, failure and stale reports separately", asy
     fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value } });
     assert.ok(await screen.findByText(label));
   }
+});
+
+test("H40 downloads on demand and zooms and toggles the route locally", async t => {
+  t.after(cleanup);
+  const entity = "vacuum.xiaomi_de_123_ov51gl";
+  let reads = 0;
+  mockFetch(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([
+      {entity_id:entity, name:"Robot H40", state:"docked", power_control:false},
+    ]);
+    if (path.endsWith("/details")) return Response.json({state:"docked", readings:[]});
+    if (path.endsWith("/map")) {
+      reads++;
+      if (reads > 1) return new Response(null, {status:409});
+      return Response.json({width:2,height:2,grid:"BAQEBA==", step:50, robot:[0,0],dock:[1,1],
+        rooms:[{id:4,name:"Kitchen",center:[1,1]}],route:[[[0,0],[1,1]]]});
+    }
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("button", {name:"Robot H40"}));
+  const dialog = within(await screen.findByRole("dialog"));
+  const load = await dialog.findByText("Pobierz mapę");
+  assert.equal(reads,0);
+  fireEvent.click(load);
+  const svg = await dialog.findByRole("img", {name:"Mapa sprzątania"});
+  assert.ok(svg.querySelector("polyline"));
+  const initial = svg.getAttribute("viewBox");
+  fireEvent.click(dialog.getByText("Trasa"));
+  assert.equal(svg.querySelector("polyline"),null);
+  fireEvent.click(dialog.getByText("Kitchen"));
+  assert.notEqual(svg.getAttribute("viewBox"),initial);
+  fireEvent.click(dialog.getByLabelText("Cały plan"));
+  assert.equal(svg.getAttribute("viewBox"),initial);
+  assert.equal(reads,1);
+  fireEvent.click(dialog.getByText("Odśwież mapę"));
+  await dialog.findByText(/Zaloguj ponownie/);
+  assert.equal(reads,2);
+});
+
+test("H40 home map opens directly from the card with a single read", async t => {
+  t.after(cleanup);
+  const entity = "vacuum.xiaomi_de_123_ov51gl";
+  const calls = [];
+  mockFetch(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([
+      {entity_id:entity, name:"Robot H40", state:"docked", power_control:false},
+      {entity_id:"vacuum.other", name:"Other", state:"docked", power_control:false},
+    ]);
+    if (path.includes("/devices/")) calls.push(path);
+    if (path.endsWith("/map")) return Response.json({width:2,height:2,grid:"BAQEBA==",step:50,
+      robot:null,dock:null,rooms:[],route:[]});
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const shortcut = await screen.findByRole("button", {name:"Mapa domu"});
+  assert.deepEqual(calls, []);
+  fireEvent.click(shortcut);
+  const dialog = await screen.findByRole("dialog", {name:"Mapa domu"});
+  await within(dialog).findByRole("img", {name:"Mapa sprzątania"});
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].endsWith("/devices/" + entity + "/map"));
 });

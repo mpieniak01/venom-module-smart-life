@@ -16,6 +16,7 @@ import { SmartHomeCameraTile } from "./camera-details";
 import { CameraInventory, cameraInventoryTitle, isCameraDevice } from "./camera-inventory";
 import { UsbCameras, usePcCameras } from "./usb-camera";
 import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./device-details";
+import { HomeMapButton, supportsVacuumMap } from "./vacuum-map";
 import { DeviceInfo } from "./device-info";
 import { api, detailsCopy, type Device, type DeviceCommand, type PowerResult } from "./devices";
 import { History, type Period } from "./history";
@@ -804,6 +805,9 @@ export default function SmartHomePage() {
                       </div>
                     )}
                   </div>
+                )}
+                {supportsVacuumMap(device.entity_id) && (
+                  <HomeMapButton entity={device.entity_id} name={device.name} language={language} />
                 )}
               </div>
             </article>

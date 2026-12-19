@@ -37,6 +37,7 @@ Poziome przeciągnięcie od dowolnego miejsca na suwaku zmienia obecną wartoś�
 - **Urządzenia** pokazują stan i szczegóły dostępne w Home Assistancie. Na włączonym świetle ustaw jasność, wybierz próbkę RGB albo zmień temperaturę barwową. Panel reaguje od razu. W trakcie wysyłania polecenia można dalej regulować światło. Po odpowiedzi panel wysyła najnowszą oczekującą wartość. Jasność używa skali Home Assistanta od 1 do 255 i pokazuje 100% po odczycie 255. Dla grupy z `brightness_members` panel pokazuje odczyty poszczególnych żarówek.
 - Na karcie **Oczyszczacz powietrza** można zmienić tryb oraz odczytać PM2.5, procent życia filtra, czas użycia i pozostałe dni. Lista trybów zależy od urządzenia. Po włączeniu oczyszczacza w trybie **Ręczny** można ustawić poziom 0–14, jeśli integracja udostępnia tę funkcję. Odczyt obrotów wentylatora (RPM) pokazuje bieżącą prędkość. Wartość 0% to odczyt czujnika.
 - Karta **Monitoring** pozwala sterować właściwością `on` w usłudze Xiaomi Camera Control. Obecna integracja Home Assistanta udostępnia ustawienia kamery bez źródła obrazu. Gniazdko oczyszczacza obsługuje włączanie i wyłączanie. Odkurzacz pokazuje akcje dostępne dla bieżącego stanu, m.in. rozpoczęcie lub wznowienie sprzątania, pauzę, stop i powrót do bazy.
+- **Odkurzacz → szczegóły** (kliknij nazwę Xiaomi Robot Vacuum H40). Dla standardowego identyfikatora Xiaomi Home `vacuum.xiaomi_<region>_<numer>_ov51gl` panel pokazuje aktywną mapę, nazwy pokoi, liczbę kopii i dostępność odnośników do planu oraz trasy. Odnośnik nie potwierdza pobrania pliku. Lista pokojów jest widoczna po dopasowaniu `map_uid` do numeru obiektu aktywnej mapy. Przy uciętym JSON lub braku czujnika pojawi się „Brak danych”. Panel korzysta z pięciu lokalnych odczytów HA w istniejącym odświeżaniu szczegółów. Zamknięcie okna kończy odczyty. Sam odczyt metadanych nie wymaga logowania do Xiaomi w Venomie. [Mapa interaktywna](#mapa-h40) wymaga osobnej sesji Xiaomi Home.
 - W desktopowym Pilocie i w samodzielnym Smart Life okno szczegółów otwiera kliknięcie nazwy. Okno pokazuje odczyty i czas ostatniej zmiany stanu. Z tego okna można przejść do historii wybranego urządzenia.
 - W zakładce **Historia** wybierz urządzenie i zakres **24 godziny** lub **7 dni**. Dla oczyszczacza lista obejmuje stan, tryb i zapisane pomiary. Karta wykresu pokazuje trend PM2.5. Dla świateł karta aktywności przedstawia zapisane włączenia i wyłączenia, z przerwami w okresach bez odczytu. Wykres pojawia się, gdy w zakresie jest co najmniej jeden zapis stanu włączenia lub wyłączenia. Dostępność zapisów zależy od konfiguracji i retencji historii Home Assistanta. Monitoring pokazuje zdarzenia ruchu i głośnego dźwięku, H40 odczyty akumulatora, a gniazdko moc, licznik i dostępne dobowe zużycie energii.
 
@@ -834,3 +835,22 @@ zarejestrowane godziny w ciągu 7 dni. Tętno i saturacja pochodzą z Health Con
 stres z Mi Fitness. Przerwy między przedziałami z krokami mogą wynikać z braku
 pomiarów. Pomijane są przerwy przecinające ostatnią sesję snu. Nawyki porównują
 sumy kroków Health Connect z ostatnich 28 zakończonych dni, pomijając dni bez danych.
+
+
+## Mapa H40
+
+Na karcie odkurzacza w Smart Life lub Pilocie wybierz **Mapa domu**. Otwarcie okna pobiera plan raz, bez uruchamiania sprzątania. W szczegółach urządzenia nadal działa **Pobierz mapę**. Przycisk **Odśwież mapę** pobiera kolejny zapis z chmury Xiaomi. Godzina oznacza czas pobrania. Pozycja, stacja i trasa pochodzą z tego samego zapisu, więc mogą być starsze od statusu robota w Home Assistant. Trasa może być pusta. To plan mieszkania, bez historii wszystkich przejazdów i surowych skanów LiDAR.
+
+- Wybierz pokój na planie lub pod nim, żeby go przybliżyć. Ponowne wybranie tego pokoju lub **Cały plan** resetuje widok. Po powiększeniu przeciągnij plan palcem lub myszą. **Trasa** ukrywa lub pokazuje ślad. Żadna z tych czynności nie wysyła poleceń do odkurzacza.
+- Odczyt działa dla standardowych encji Xiaomi Home H40. Endpoint operatora `GET /api/v1/smart-home/devices/{entity_id}/map` korzysta z konfiguracji dozwolonych urządzeń oraz referencji `map_obj_name_p_10_1`. Zwraca plan z nagłówkiem `private, no-store`. Dostęp operatora do panelu obejmuje też prywatny plan mieszkania.
+- Wymagane są zależności modułu z `pyproject.toml`, w tym `requests` i `pycryptodome`. Odczyt wykorzystuje fragmenty [xiaomi-vac](https://github.com/letitbe-dull/xiaomi-vac) na [licencji MIT](../../venom_module_smart_home/xiaomi/LICENSE). Nie instaluj drugiej integracji w HA. Sterowanie pozostaje w Xiaomi Home przez Home Assistant.
+- Zaloguj się jednokrotnie, a następnie tylko po wygaśnięciu lub cofnięciu sesji. W Ubuntu-Venom jako `ubuntu` uruchom poniższe polecenia.
+
+```bash
+cd /home/ubuntu/venom/modules/venom-module-smart-life
+/home/ubuntu/venom/.venv/bin/python -m venom_module_smart_home.xiaomi.session
+```
+
+Otwórz wskazany plik QR lokalnie. W Windows ma ścieżkę `\\wsl.localhost\Ubuntu-Venom\home\ubuntu\.config\venom\xiaomi-map\login.png`. Zeskanuj go w Xiaomi Home przez **+ → Skanuj**, używając konta właściciela robota. Potwierdź własne logowanie. Kod jest tymczasowy. Nie udostępniaj go ani pliku sesji. Ponowne logowanie zastępuje poprzednią sesję.
+
+Sesja znajduje się poza repozytorium w `~/.config/venom/xiaomi-map/session.json` (katalog 700, plik 600). Plik zawiera tokeny konta w postaci jawnej, bez hasła. Aplikacja próbuje odnowić sesję podczas pobierania na żądanie. Nie ma harmonogramu ani dodatkowego procesu. Aby odłączyć konto lokalnie, usuń wyłącznie plik sesji. W razie potrzeby cofnij także autoryzację po stronie Xiaomi. Mapa nie jest archiwizowana przez moduł.

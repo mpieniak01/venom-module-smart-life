@@ -5,12 +5,20 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
+import { supportsVacuumMap, VacuumMap } from "./vacuum-map";
 import { CameraControls } from "./camera-controls";
 import { CameraDetails, type PreviewControl } from "./camera-details";
 import { api, brightnessPercent, displayMode, type DetailsCopy, type Device, type Metric } from "./devices";
 
 type Reading = { entity_id: string; name: string; state: string; unit: string | null };
 type DeviceInfoResponse = {
+  vacuum_map?: {
+    active: string | null;
+    rooms: string[] | null;
+    backups: number | null;
+    map_reference: boolean;
+    route_reference: boolean;
+  } | null;
   state: string;
   last_changed: string | null;
   last_updated: string | null;
@@ -125,6 +133,17 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
         value: item.entity_id.startsWith("event.") ? states[item.state] ?? time(item.state) : readingValue(item.state, item.unit),
       });
     }
+    const map = info.vacuum_map;
+    if (map) {
+      const text = copy.vacuumMap;
+      rows.push(
+        { name: text.active, value: map.active ?? text.missing },
+        { name: text.rooms, value: map.rooms?.length ? map.rooms.length + " · " + map.rooms.join(", ") : map.rooms ? "0" : text.missing },
+        { name: text.backups, value: map.backups == null ? text.missing : formatNumber.format(map.backups) },
+        { name: text.plan, value: map.map_reference ? text.available : text.missing },
+        { name: text.route, value: map.route_reference ? text.available : text.missing },
+      );
+    }
     if (info.last_changed) rows.push({ name: label.lastChanged, value: time(info.last_changed) });
     if (info.last_updated) rows.push({ name: label.lastUpdated, value: time(info.last_updated) });
   }
@@ -160,6 +179,7 @@ export function DeviceInfo({
   device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, previewControl, initialExpanded, children,
 }: DeviceInfoProps) {
   const historyRequested = useRef(false);
+  const vacuumMap = supportsVacuumMap(device.entity_id);
   const [manualExpansion, setCameraExpanded] = useState<boolean>();
   const cameraExpanded = manualExpansion ?? Boolean(initialExpanded);
 
@@ -188,7 +208,8 @@ export function DeviceInfo({
         </h2>
       )}
       <DialogContent style={{
-        width: "calc(100% - 2rem)", maxWidth: cameraExpanded ? "58rem" : undefined, maxHeight: "min(85dvh, 46rem)", overflowY: "auto",
+        ...(vacuumMap ? {padding: "clamp(12px, 3vw, 24px)", gap: "10px", gridTemplateColumns: "minmax(0, 1fr)"} : {}),
+        width: "calc(100% - 2rem)", maxWidth: cameraExpanded ? "58rem" : vacuumMap ? "49rem" : undefined, maxHeight: "min(85dvh, 46rem)", overflowY: "auto",
         backgroundColor: "var(--bg-base, #031627)", borderColor: "var(--ui-border)",
         boxShadow: "0 24px 56px rgb(0 0 0 / 35%)",
       }}
@@ -213,6 +234,7 @@ export function DeviceInfo({
           expanded={cameraExpanded} setExpanded={setCameraExpanded} />}
         {open && device.camera_controls && <CameraControls key={"controls:" + device.entity_id}
           entityId={device.entity_id} language={language} />}
+        {open && vacuumMap && <VacuumMap key={device.entity_id} entity={device.entity_id} language={language} />}
         {open && !cameraExpanded && <InfoReadings device={device} devices={devices} copy={copy} language={language} states={states} />}
         {!cameraExpanded && <div>
           <Button type="button" variant="outline" size="sm" onClick={() => {
