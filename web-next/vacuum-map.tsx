@@ -41,27 +41,14 @@ function tiles(plan: Plan) {
 function Floor({ plan, t }: { plan: Plan; t: string[] }) {
   const [route, setRoute] = useState(true);
   const [room, select] = useState<number>();
-  const [wide, setWide] = useState(() => window.innerWidth >= 640);
   const [view, move] = useState(fit);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const cells = useMemo(() => tiles(plan), [plan]);
-  const { width, height } = plan;
-  const w = wide ? height : width;
-  const h = wide ? width : height;
-  const project = ([x, y]: Point): Point => wide ? [y, x] : [x, height - y];
-  const transform = wide ? "matrix(0 1 1 0 0 0)" : "matrix(1 0 0 -1 0 " + height + ")";
-  const size = wide ? 5 : 6;
-  useEffect(() => {
-    const resize = () => {
-      if ((window.innerWidth >= 640) !== wide) {
-        setWide(!wide);
-        move(fit);
-        select(undefined);
-      }
-    };
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, [wide]);
+  const { width: w, height: h } = plan;
+  // Keep the same orientation across screen sizes, with labels upright.
+  const project = ([x, y]: Point): Point => [w - x, y];
+  const transform = "matrix(-1 0 0 1 " + w + " 0)";
+  const size = 6;
   function adjust(zoom: number, x: number, y: number) {
     const clamp = (v: number, span: number) => Math.sign(v) * Math.min(Math.abs(v), span * (1 - 1 / zoom) / 2);
     move({ zoom, x: clamp(x, w), y: clamp(y, h) });
@@ -86,7 +73,7 @@ function Floor({ plan, t }: { plan: Plan; t: string[] }) {
   };
   return <>
     <svg role="img" aria-label={t[9]} viewBox={[(w-spanX)/2+view.x, (h-spanY)/2+view.y, spanX, spanY].join(" ")}
-      style={{ display: "block", width: "100%", height: wide ? "min(43dvh, 360px)" : "clamp(220px, 41dvh, 460px)", background: "#081321", borderRadius: 14, touchAction: view.zoom > 1 ? "none" : "pan-y", cursor: view.zoom > 1 ? "grab" : "default" }}
+      style={{ display: "block", width: "100%", height: "clamp(220px, 48dvh, 480px)", background: "#081321", borderRadius: 14, touchAction: view.zoom > 1 ? "none" : "pan-y", cursor: view.zoom > 1 ? "grab" : "default" }}
       onPointerDown={e => {
         if (view.zoom === 1) return;
         e.currentTarget.setPointerCapture(e.pointerId);

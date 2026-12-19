@@ -1782,7 +1782,7 @@ test("H40 downloads on demand and zooms and toggles the route locally", async t 
       if (reads === 2) return Response.json({width:1,height:1,grid:"BA==", step:50, robot:null,dock:null,
         rooms:[{id:4,name:"Kitchen",center:[0,0]}],route:[]});
       return Response.json({width:2,height:2,grid:"BAQEBA==", step:50, robot:[0,0],dock:[1,1],
-        rooms:[{id:4,name:"Kitchen",center:[1,1]}],route:[[[0,0],[1,1]]]});
+        rooms:[{id:4,name:"Kitchen",center:[0.5,0.25]}],route:[[[0,0],[1,1]]]});
     }
     return Response.json([]);
   });
@@ -1794,6 +1794,10 @@ test("H40 downloads on demand and zooms and toggles the route locally", async t 
   fireEvent.click(load);
   const svg = await dialog.findByRole("img", {name:"Mapa sprzątania"});
   assert.ok(svg.querySelector("polyline"));
+  assert.equal(svg.querySelector("polyline").parentElement.parentElement.getAttribute("transform"),
+    "matrix(-1 0 0 1 2 0)");
+  assert.match(svg.querySelector("text").parentElement.getAttribute("transform"),
+    /^translate\(1.5 0.25\)/);
   const initial = svg.getAttribute("viewBox");
   fireEvent.click(dialog.getByText("Trasa"));
   assert.equal(svg.querySelector("polyline"),null);
