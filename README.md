@@ -24,6 +24,7 @@ These screenshots show a local Venom instance on 16 December 2026. Activity char
 [![Seven days of sample steps and distance](docs/assets/activity-en.jpeg)](docs/assets/activity-en.jpeg)
 
 Choose a time range and source. Compare daily steps and distance, then scroll to sleep, heart rate, SpO₂, calories and completed workouts. Use the source filter to separate phone updates from Mi Fitness archives. Check the last measurement time before comparing today with a full day.
+
 **Wi-Fi phone sync in the dev profile.** Once you [configure the reader and enable scheduling (Polish guide)](docs/PL/WINDOWS.md), Smart Life reads the phone when the API is ready and every 15 minutes thereafter. Closing the browser tab leaves sync running. Stopping the API pauses reads. Windows does not start WSL for this job. On restart, Venom imports available records and skips duplicates. Health Pilot provides 72 hours of history and screen events cover 26 hours. Longer breaks can leave gaps.
 
 ## Outdoor conditions

@@ -29,6 +29,22 @@ Aby wstrzymać pobieranie, wystarczy zatrzymać API. Samo wyłączenie panelu WW
 
 Health Pilot udostępnia ostatnie 72 godziny, importer zdarzeń ekranu uwzględnia 26 godzin, a dostępność logów Mi Fitness zależy od ich rotacji. Przerwa dłuższa od tych okien może spowodować luki w nowych danych. Starsze zapisane pomiary pozostają w bazie. Dostępne archiwa można importować przez xiaomi-inbox. Zegarek musi wcześniej przekazać dane do telefonu.
 
+## Jak sprawdzić, czy pomiary dotarły
+
+Otwórz **Smart Life → Aktywność użytkownika**. Porównaj godzinę ostatniej próby z godziną ostatniej próbki na wybranej karcie. Świeży raport potwierdza próbę odczytu. Zegarek mógł jeszcze nie przekazać nowego pomiaru do Mi Fitness.
+
+| Co widzisz | Co to oznacza i co sprawdzić |
+|---|---|
+| `ok`, dodano 0 | Import Mi Fitness zakończył się pomyślnie. Próbki mogły już być w bazie. Sprawdź liczbę próbek i konfliktów oraz wybrany zakres i źródło. |
+| `ok`, brakuje części danych | Źródła są importowane oddzielnie. Sprawdź wynik Health Pilot i archiwum. W raporcie `pilot: partial` oznacza częściowy import, a `inbox: idle` brak pasującego pliku CSV do przetworzenia. |
+| `offline` | Sprawdź domowe Wi-Fi i debugowanie bezprzewodowe na Xiaomi. Po zmianie IP czytnik próbuje odnaleźć telefon przez mDNS i pamięć sąsiadów Windows. Poczekaj na następny cykl. |
+| `error` | Sprawdź parowanie ADB, tożsamość telefonu i zgodność wersji czytnika z API. Błąd może wystąpić po zapisaniu danych z innego źródła. Nie cofaj bazy. |
+| Stary raport po przerwie | Po 35 minutach bez aktualizacji panel ostrzega o wieku raportu. Przy zatrzymanym API jest to spodziewane. Po uruchomieniu sprawdź, czy zmieniła się godzina próby. |
+
+Jeżeli brakuje konkretnego pomiaru z zegarka, zsynchronizuj zegarek z Mi Fitness i sprawdź tę samą godzinę po kolejnym odczycie. Dla tętna importer pomija powtórzenia i konflikty w tej samej sekundzie UTC. Nie uruchamiaj drugiego harmonogramu USB.
+
+Przy działającym WSL szczegóły ostatniej próby znajdziesz w `data/modules/dev/smart_home/heart-rate-status.json` w katalogu Venoma. Pole `time` zawiera czas próby w UTC. Przy stanie `ok` pole `counts` zawiera m.in. liczbę próbek (`samples`), nowych wpisów (`added`) i konfliktów (`conflicts`). Wynik importu zdarzeń ekranu (`counts.screen`) sprawdzisz bezpośrednio w pliku. Przy `offline` i `error` pole `counts` ma wartość `null`.
+
 ## Instalacja i wyłączenie
 
 W Windows użyj skryptów z tego samego wydania co backend. Przy pierwszym parowaniu wykonaj instrukcję z CONFIGURATION.md. Przy migracji zachowaj pliki tożsamości i ustawień sieci, wyłącz dawne harmonogramy, zaktualizuj czytnik przez Enable-HeartRateWifi.ps1 i sprawdź stan. Nie uruchamiaj starszej wersji czytnika z nowym backendem. Nie zapisuj surowego wyjścia czytnika do plików lub logów.
