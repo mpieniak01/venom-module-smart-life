@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 
 import { CameraControls } from "./camera-controls";
-import { CameraDetails } from "./camera-details";
+import { CameraDetails, type PreviewControl } from "./camera-details";
 import { api, brightnessPercent, displayMode, type DetailsCopy, type Device, type Metric } from "./devices";
 
 type Reading = { entity_id: string; name: string; state: string; unit: string | null };
@@ -20,7 +20,7 @@ type DeviceInfoResponse = {
 };
 
 type DeviceInfoProps = {
-  initialLive?: boolean;
+  previewControl?: PreviewControl;
   initialExpanded?: boolean;
   device: Device;
   devices: Device[];
@@ -157,7 +157,7 @@ function InfoReadings({ device, devices, copy, language, states }: Omit<DeviceIn
 }
 
 export function DeviceInfo({
-  device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, initialLive, initialExpanded, children,
+  device, devices, copy, language, states, onHistory, mobile, icon, open, onOpenChange, previewControl, initialExpanded, children,
 }: DeviceInfoProps) {
   const historyRequested = useRef(false);
   const [manualExpansion, setCameraExpanded] = useState<boolean>();
@@ -209,7 +209,7 @@ export function DeviceInfo({
         </DialogHeader>
         {open && !cameraExpanded && children}
         {open && device.device_type === "camera" && <CameraDetails key={device.entity_id} entityId={device.entity_id}
-          language={language} canLive={device.camera_live} cameraOn={device.state === "on"} initialLive={initialLive}
+          language={language} canLive={device.camera_live} cameraOn={device.state === "on"} control={previewControl}
           expanded={cameraExpanded} setExpanded={setCameraExpanded} />}
         {open && device.camera_controls && <CameraControls key={"controls:" + device.entity_id}
           entityId={device.entity_id} language={language} />}

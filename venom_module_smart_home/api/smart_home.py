@@ -18,6 +18,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from starlette.background import BackgroundTask
 from venom_core.api.transport_access import is_localhost_request, require_operator_request
 from venom_core.core.module_data_policy import (
     ensure_module_mutation_allowed,
@@ -1473,8 +1474,22 @@ async def powered_camera_live(entity_id: str, request: Request) -> CameraLive:
 @router.get("/devices/{entity_id}/camera-analysis/live")
 async def camera_live_view(entity_id: EntityId, request: Request) -> StreamingResponse:
     live = await powered_camera_live(entity_id, request)
+    stream = live.stream()
+    first = await anext(stream, None)
+    if first is None:
+        raise HTTPException(503, detail="camera_stream_unavailable")
+
+    async def close_stream() -> None:
+        await stream.aclose()
+
+    async def frames() -> AsyncIterator[bytes]:
+        yield first
+        async for frame in stream:
+            yield frame
+
     return StreamingResponse(
-        live.stream(), media_type="multipart/x-mixed-replace; boundary=frame",
+        frames(), background=BackgroundTask(close_stream),
+        media_type="multipart/x-mixed-replace; boundary=frame",
         headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
     )
 

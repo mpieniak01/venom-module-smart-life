@@ -85,7 +85,17 @@ def open_store(path: Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
         _initialize(connection)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS activity_last_import ON activity_records(imported_at) "
+            "WHERE source != 'health_connect'"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS activity_last_sync ON activity_records(source_updated) "
+            "WHERE source = 'health_connect'"
+        )
         yield connection
+        # Writers are short-lived. Include tables not queried by this connection.
+        connection.execute("PRAGMA optimize=0x10002").fetchall()
 
 
 def _initialize(connection: sqlite3.Connection) -> None:
@@ -409,6 +419,7 @@ def _buckets(
     set[tuple[str, str]],
 ]:
     groups: dict[tuple[str, str], dict[date | datetime, _Bucket]] = defaultdict(dict)
+    phone_groups = set()
     synced_intervals: dict[tuple[str, str], deque[tuple[str, str]]] = defaultdict(deque)
     health_origins: dict[str, set[str | None]] = defaultdict(set)
     from_at = _utc_iso(window.start) if window.start else ""
@@ -421,6 +432,8 @@ def _buckets(
             continue
         details = json.loads(row["details"])
         origin = details.get("origin")
+        if details.get("transport") in ("usb", "wifi"):
+            phone_groups.add((metric, source))
         if is_synced_sample:
             source = health_sample_source(origin) or source
         if row["day"] is None:
@@ -455,7 +468,7 @@ def _buckets(
             bucket.coverage_days = 1
     if not window.short:
         _mark_partial_days(groups, window.today)
-    return groups, health_origins, set(synced_intervals)
+    return groups, health_origins, set(synced_intervals) | phone_groups
 
 
 def _mark_partial_days(groups: dict, today: date) -> None:
@@ -535,20 +548,30 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
     start = _utc_iso(window.start) if window.start else ""
     metrics = tuple(_UNITS)
     placeholders = ",".join("?" for _ in metrics)
+    # Keep the time range indexable. Older synced sleep variants still take
+    # part in deduplication, but never duplicate the inclusive lower bound.
+    # Unary + keeps SQLite on the metric/source key for this sparse subset.
+    older_sleep = """
+        SELECT * FROM activity_records
+        WHERE metric = 'sleep' AND source = 'health_connect' AND day IS NULL
+            AND +COALESCE(end_at, start_at) < ?
+    """
     if window.short:
         sample_metrics = tuple(_SHORT_SAMPLE_METRICS)
         samples = ",".join("?" for _ in sample_metrics)
         return connection.execute(
             f"""
-            SELECT * FROM activity_records
-            WHERE day IS NULL AND (COALESCE(end_at, start_at) >= ?
-                OR (metric = 'sleep' AND source = 'health_connect'))
-                AND COALESCE(end_at, start_at) <= ?
-                AND (metric IN ({placeholders})
-                     OR (source = 'health_connect' AND metric IN ({samples})))
+            SELECT * FROM (
+                SELECT * FROM activity_records
+                WHERE day IS NULL AND COALESCE(end_at, start_at) BETWEEN ? AND ?
+                    AND (metric IN ({placeholders})
+                         OR (source = 'health_connect' AND metric IN ({samples})))
+                UNION ALL
+                {older_sleep}
+            )
             ORDER BY (metric IN ({samples})) DESC, start_at, external_id
             """,
-            (start, end, *metrics, *sample_metrics, *sample_metrics),
+            (start, end, *metrics, *sample_metrics, start, *sample_metrics),
         )
     return connection.execute(
         f"""
@@ -557,12 +580,12 @@ def _read_buckets(connection: sqlite3.Connection, window: _Window) -> Iterable[s
         UNION ALL
         SELECT * FROM activity_records
         WHERE metric IN ({placeholders}) AND day IS NULL AND source != 'archive'
-            AND (COALESCE(end_at, start_at) >= ?
-                OR (metric = 'sleep' AND source = 'health_connect'))
-            AND COALESCE(end_at, start_at) <= ?
+            AND COALESCE(end_at, start_at) BETWEEN ? AND ?
+        UNION ALL
+        {older_sleep}
         ORDER BY start_at, external_id
         """,
-        (*metrics, window.report_start(), window.today.isoformat(), *metrics, start, end),
+        (*metrics, window.report_start(), window.today.isoformat(), *metrics, start, end, start),
     )
 
 
@@ -651,6 +674,39 @@ def _database_connection(path: Path) -> sqlite3.Connection:
     return connection
 
 
+def activity_etag(path: Path, period: str, timezone: str, now: datetime) -> str | None:
+    """Track committed writes and records crossing either edge of the report."""
+    if not path.is_file():
+        return None
+    window = _make_window(period, timezone, now)
+    stat = path.stat()
+    # WAL commits can leave the main file untouched.
+    if path.with_name(path.name + "-wal").exists():
+        return None
+    key = [period, timezone, window.today, int(now.timestamp()) // 900,
+           stat.st_ino, stat.st_size, stat.st_mtime_ns,
+           stat.st_ctime_ns]
+    with closing(_database_connection(path)) as connection:
+        connection.execute("BEGIN")
+        if connection.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, _SCHEMA_VERSION):
+            return None
+        key.append(connection.execute(
+            "SELECT MAX(COALESCE(end_at, start_at)) FROM activity_records "
+            "WHERE day IS NULL AND COALESCE(end_at, start_at) <= ?",
+            (_utc_iso(now),),
+        ).fetchone()[0])
+        if window.short and window.start:
+            # Intervals expire by start, sleep and detail rows by end.
+            start = _utc_iso(window.start)
+            key.extend(connection.execute(
+                "SELECT MIN(COALESCE(end_at, start_at)), "
+                "MIN(CASE WHEN start_at >= ? THEN start_at END) FROM activity_records "
+                "WHERE day IS NULL AND COALESCE(end_at, start_at) >= ?",
+                (start, start),
+            ).fetchone())
+    return 'W/"' + sha256(repr(key).encode()).hexdigest() + '"'
+
+
 SYNC_WINDOW_FIELDS = {"backfill", "window_start", "window_end", "window_complete"}
 
 
@@ -703,12 +759,18 @@ def activity_data(
                         "?" if f.startswith("?") and f not in {"?[]", "?{}"} else f
                         for f in row.get("fields", [])
                     })
+        from .activity_insights import insights
+
+        if summary := insights(connection, window.now, window.zone):
+            summary["steps"] = _read_today_totals(connection, window).get("steps", {}).get("value")
+            data["insights"] = summary
         measured_metrics = (*_UNITS, *_SHORT_SAMPLE_METRICS, "workout")
         placeholders = ",".join("?" for _ in measured_metrics)
         sample_placeholders = ",".join("?" for _ in _SHORT_SAMPLE_METRICS)
         latest = connection.execute(
             f"""
-            SELECT MAX(COALESCE(end_at, start_at)) FROM activity_records
+            SELECT MAX(COALESCE(end_at, start_at))
+            FROM activity_records INDEXED BY activity_records_end
             WHERE metric IN ({placeholders}) AND day IS NULL AND COALESCE(end_at, start_at) <= ?
                 AND (metric NOT IN ({sample_placeholders})
                      OR json_extract(details, '$.partial') = 0)

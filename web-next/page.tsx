@@ -137,7 +137,7 @@ export default function SmartHomePage() {
     weather: { full: weather.tab, short: weather.shortTab },
   };
   const [historyDevice, setHistoryDevice] = useState("");
-  const [detailView, setDetailView] = useState<{ id: string; live?: boolean; enlarged?: boolean }>();
+  const [detailView, setDetailView] = useState<{ id: string; enlarged?: boolean }>();
   const openDetails = detailView?.id;
   const [expandedDevice, setExpandedDevice] = useState<string>();
   const [period, setPeriod] = useState<Period>("24h");
@@ -670,7 +670,6 @@ export default function SmartHomePage() {
           const deviceInfoProps = {
             device, devices: allDevices, copy: details, language, states: copy.states,
             open: openDetails === device.entity_id,
-            initialLive: detailView?.id === device.entity_id && detailView.live,
             initialExpanded: detailView?.id === device.entity_id && detailView.enlarged,
             onOpenChange: (open: boolean) => setDetailView(open ? { id: device.entity_id } : undefined),
             onHistory: () => {
@@ -683,14 +682,10 @@ export default function SmartHomePage() {
             const card = <SmartHomeCameraTile key={device.entity_id}
               name={device.name} status={issue ? details.unavailable : state} entityId={device.entity_id}
               language={language} available={active && Boolean(device.camera_live)} detailsOpen={deviceInfoProps.open}
-              openExpanded={() => setDetailView({ id: device.entity_id, live: true, enlarged: true })}
-              details={<DeviceInfo {...deviceInfoProps} mobile icon={null}>
-                {showPower && <label className="flex items-center justify-between gap-2 text-sm text-theme-secondary">
-                  {details.cameraStatus}
-                  <Switch checked={!issue && powerOn} aria-label={powerLabel} disabled={powerDisabled}
-                    onCheckedChange={setPower} />
-                </label>}
-              </DeviceInfo>} />;
+              openExpanded={() => setDetailView({ id: device.entity_id, enlarged: true })}
+              power={showPower && <Switch checked={!issue && powerOn} aria-label={powerLabel}
+                disabled={powerDisabled} onCheckedChange={setPower} />}
+              details={control => <DeviceInfo {...deviceInfoProps} previewControl={control} mobile icon={null} />} />;
             return showUsb && device === monitoring ? (
               <div key={device.entity_id} className="grid min-w-0 content-start gap-2 sm:gap-4">
                 {card}

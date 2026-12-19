@@ -729,3 +729,108 @@ do dwóch ocenionych produkcji oraz wspólnych twórców, aktorów lub motywy.
   sama aplikacja. Przyjęcie polecenia przez HA nie potwierdza odtworzenia.
   Obejrzenia oznacza użytkownik lub import. Scena nie przywraca automatycznie
   stanu oświetlenia po seansie.
+
+### Tętno z Mi Fitness przez domowe Wi-Fi
+
+Odbiornik działa na Windows z Android SDK, Pythonem 3.13 (py.exe) i aktywnym
+profilem dev w Ubuntu-Venom. Wymaga sparowanego ADB i Mi Fitness 3.60.0i.
+Wyszukaj „debug” na Xiaomi i otwórz bezpośrednio „Debugowanie bezprzewodowe”.
+Łącze z telefonem może wyświetlić ten ekran. Nie służy do przesyłania tętna.
+
+Przy pierwszej instalacji po wykonaniu kopii bazy skopiuj pliki z tools
+do lokalnego katalogu Windows. Podłącz przez USB tylko właściwy telefon.
+Uruchom Install-HeartRate.ps1, aby przypisać jego identyfikator.
+Przy istniejącej instalacji pomiń ten krok. W Windows PowerShell wykonaj
+z katalogu skryptów przy aktywnym domowym Wi-Fi i sparowanym ADB
+
+```powershell
+$sync = "$env:LOCALAPPDATA\Venom\SmartLifeUSB\Sync-HeartRate.ps1"
+& $sync -EnrollWifi
+.\Enable-HeartRateWifi.ps1
+```
+
+Przy aktualizacji starszej wersji USB najpierw skopiuj Sync-HeartRate.ps1
+pod wskazaną ścieżkę. Po sprawdzeniu Wi-Fi instalator wyłącza zadanie
+Venom-SmartLife-HeartRate-USB. Venom-SmartLife-HeartRate-WiFi działa co 15 minut
+po zalogowaniu, bez sprawdzania kabla. Wyłączenie zadania zatrzymuje odczyty.
+Opcja `-WifiOnly -DryRun` sprawdza braki bez zapisu.
+
+Na przypisanym prywatnym profilu Wi-Fi (192.168.1.0/24) skrypt sprawdza
+zapisany adres, szuka usługi TLS przez mDNS i korzysta z pamięci sąsiadów
+Windows, porównując skrót adresu sprzętowego. Potwierdza identyfikator telefonu
+przed i po odczycie. Przy zmianie adresu i niedostępnym mDNS telefon musi być
+widoczny w pamięci sąsiadów pod tym samym adresem sprzętowym. W razie potrzeby
+użyj `-WifiOnly -WifiEndpoint IP:PORT` z pola „Adres IP i port” na Xiaomi.
+
+W Smart Life → Aktywność użytkownika widać wynik próby, czas, liczbę próbek,
+nowe wpisy i konflikty. Po 35 minutach bez raportu pojawia się ostrzeżenie.
+Plik last.json obok skryptu zawiera liczniki. Raport heart-rate-status.json
+w katalogu danych modułu nie zawiera identyfikatorów telefonu ani wartości tętna.
+Czas sprawdzenia nie oznacza czasu ostatniego pomiaru. Zsynchronizuj zegarek
+z Mi Fitness, aby aplikacja zapisała dostępne próbki w rotujących logach HrItem.
+Dla tej wersji wartość hr jest dzielona przez 5. Po aktualizacji sprawdź format.
+Źródło mi_fitness zachowuje wspólny identyfikator usb-hr dla obu połączeń.
+Importer pomija istniejące pomiary i konflikty w tej samej sekundzie UTC.
+
+### Import wielu pomiarów Mi Fitness
+
+To samo zadanie Wi-Fi co 15 minut obsługuje tętno, tętno spoczynkowe, SpO₂,
+stres, kroki, dystans, kalorie aktywne, obciążenie treningowe, temperaturę
+ciała i skóry, wagę, stanie i sen. Nazwa zadania pozostaje bez zmian.
+Logi są częściowe. Nie zapewniają całej historii, tras GPS ani szczegółów treningu.
+Próbki ruchu telefonu i zegarka są odrębne. Nie należy dodawać ich do sum dobowych.
+W szczegółach importu kreska oznacza brak pomiaru lub podstawy do porównania.
+Pokrycie pokazuje liczbę przedziałów lub próbek Health Connect z ostatnich 72 godzin
+z odpowiednikiem czasowym w logach, podzieloną przez ich liczbę w Health Connect.
+Nie potwierdza zgodności wartości. Tabela activity_phone_checks zachowuje pierwszy
+raport liczbowy z każdego kwadransa. Przed wyłączeniem źródła należy porównać
+pełne dni, wartości i braki. Brak danych w logach nie usuwa pomiarów z bazy.
+
+### Venom Health Pilot 0.5 i kontrola źródeł
+
+Pilot na Androidzie udostępnia wyłącznie sparowanej powłoce ADB odczyt migawki
+Health Connect z 72 godzin. Każdy komputer dopuszczony do ADB może ją odczytać.
+Aplikacja nie używa Internetu, własnego harmonogramu ani plików z pomiarami.
+W Windows zadanie Venom-SmartLife-HeartRate-WiFi co 15 minut odbiera migawkę,
+następnie logi Mi Fitness.
+
+Źródła klienta znajdują się w `tools/health-pilot`. W Windows ustaw `JAVA_HOME`
+na JDK 17 i `ANDROID_HOME` na katalog Android SDK z platformą 35 oraz Build Tools
+35.0.1. Skrypt używa lokalnego klucza debug Android Studio z `~/.android/debug.keystore`.
+W katalogu klienta uruchom `.\build.ps1`, następnie `adb install -r Pilot.apk`
+na sparowanym telefonie z Androidem 14 lub nowszym. Aktualizacja wymaga tego samego
+klucza. Otwórz Venom Health Pilot na telefonie i zatwierdź dostęp w Health Connect.
+Do działania potrzebny jest odczyt wybranych typów danych i odczyt w tle.
+
+Podczas porównania Pilot dopisuje brakujące próbki. Identyfikatory Health Connect
+są wspólne z Life Dashboard, a dla tętna identyfikator zawiera czas w milisekundach.
+Life Dashboard nadal dostarcza sumy dobowe i korekty. Liczników z obu kanałów
+nie należy sumować. W Smart Life → Aktywność użytkownika → Źródła i synchronizacja
+są ostatnie raporty. Tabela activity_reader_checks przechowuje raporty porównawcze
+bez wartości pomiarów. Pole absent wskazuje wcześniejsze wpisy Health Connect,
+których nie zwróciła bieżąca migawka. Zmienne sumy dzisiejsze mają status provisional.
+
+Po pobraniu własnego eksportu Xiaomi należy umieścić rozpakowane tabele
+hlth_center*.csv bezpośrednio w data/modules/dev/smart_home/xiaomi-inbox
+w głównym katalogu Venoma. Jeden eksport naraz. Zadanie sprawdza pliki po co
+najmniej minucie stabilności i pomija niezmienione zestawy. Nie pobiera danych
+z konta Xiaomi. Archiwum pozostaje odrębnym źródłem serii historycznych.
+
+### Rytm dnia w Aktywności użytkownika
+
+Zadanie Wi-Fi pobiera także wybrane zdarzenia systemowe Androida przez ADB.
+Filtr na telefonie pozostawia wyłącznie godzinę i rodzaj zmiany ekranu lub blokady.
+Przesyłana jest też strefa czasowa do przeliczenia godzin na UTC. W bazie
+`activity.sqlite3` tabela `screen_events` przechowuje tylko czas UTC w sekundach
+i typ zdarzenia. Ta sama para jest zapisywana raz. Dane są lokalne i prywatne.
+Odczyt nie uruchamia dodatkowej usługi. Po długiej przerwie Android może już
+nie udostępniać starszych zdarzeń. Czas ekranu obejmuje zakończone sesje
+w ostatnich 24 godzinach. Ukrycie blokady jest przybliżeniem odblokowania.
+
+Sześć kart ma własne zakresy, niezależne od wykresów. Widok archiwum je ukrywa.
+Dla każdego dnia wybierana jest najdłuższa sesja snu według dnia zakończenia.
+Rozrzut godzin oznacza najmniejszy przedział na tarczy zegara obejmujący
+zarejestrowane godziny w ciągu 7 dni. Tętno i saturacja pochodzą z Health Connect,
+stres z Mi Fitness. Przerwy między przedziałami z krokami mogą wynikać z braku
+pomiarów. Pomijane są przerwy przecinające ostatnią sesję snu. Nawyki porównują
+sumy kroków Health Connect z ostatnich 28 zakończonych dni, pomijając dni bez danych.

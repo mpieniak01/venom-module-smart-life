@@ -9,9 +9,10 @@ import { useTheme } from "@/lib/theme";
 import { ActivityChart, SleepTimeline } from "./activity-charts";
 import {
   activityCopy, activityPeriods, activitySourceColors, activitySourceFilters, activitySourceLabel, activityTotalMetrics,
-  activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, type ActivityCopy, type ActivityData, type ActivityMetric,
+  activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, type ActivityCopy, type ActivityData, type PhoneSync, type ActivityMetric,
   type ActivityPeriod, type ActivitySeries, type ActivitySource, type ActivitySourceFilter, type ActivityTotal, type SleepSession,
 } from "./activity-data";
+import { DailyInsights } from "./activity-insights";
 import { SyncDiagnostics } from "./activity-diagnostics";
 import { api } from "./devices";
 
@@ -215,6 +216,95 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   );
 }
 
+const phoneLabels = {
+  pl: ["Tętno", "Pobrano", "Nowe", "Telefon niedostępny", "Błąd pobierania", "Brak aktualnego raportu", "Konflikty"],
+  en: ["Heart rate", "Fetched", "New", "Phone unavailable", "Fetch failed", "Report overdue", "Conflicts"],
+  de: ["Puls", "Abgerufen", "Neu", "Telefon nicht erreichbar", "Abruffehler", "Bericht überfällig", "Konflikte"],
+};
+
+function PhoneReport({ report, language, date, readAt }: {
+  report: PhoneSync;
+  language: string;
+  date: Intl.DateTimeFormat;
+  readAt: number;
+}) {
+  const [title, fetched, added, offline, error, overdue, conflicts] =
+    phoneLabels[language === "pl" || language === "de" ? language : "en"];
+  const labels = {
+    pl: ["Szczegóły importu", "Ostatni pomiar", "Błędy", "Pokrycie czasowe z Health Connect (72 h)", "Obciążenie treningowe", "Temperatura ciała", "Temperatura skóry", "Masa ciała", "Stanie"],
+    en: ["Import details", "Latest sample", "Errors", "Time overlap with Health Connect (72 h)", "Training load", "Body temperature", "Skin temperature", "Weight", "Standing"],
+    de: ["Importdetails", "Letzte Messung", "Fehler", "Zeitliche Überdeckung mit Health Connect (72 h)", "Trainingsbelastung", "Körpertemperatur", "Hauttemperatur", "Gewicht", "Stehen"],
+  }[language === "pl" || language === "de" ? language : "en"];
+  const names: Record<string, string> = {
+    ...activityCopy(language).metrics, training_load_sum: labels[4], body_temperature: labels[5],
+    skin_temperature: labels[6], weight: labels[7], standing_interval: labels[8],
+  };
+  const rows = Object.entries(report.metrics ?? {});
+  const invalid = rows.reduce((sum, [, r]) => sum + r.invalid, 0);
+  const at = new Date(report.time);
+  const stale = readAt - at.getTime() > 35 * 60_000;
+  const message = stale ? overdue : report.state === "offline" ? offline : report.state === "error" ? error
+    : [fetched + " " + report.samples, added + " " + report.added,
+        report.conflicts ? conflicts + " " + report.conflicts : null, invalid ? labels[2] + " " + invalid : null].filter(Boolean).join(" · ");
+  const ok = !stale && report.state === "ok" && !report.conflicts && !invalid;
+  return <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-secondary">
+    <span className="inline-flex items-center gap-2 text-theme-primary">
+      <HeartPulse aria-hidden size={16} />{rows.length || report.state !== "ok" ? "Mi Fitness" : title} · {report.transport === "wifi" ? "Wi-Fi" : "USB"}
+    </span>
+    <span className={ok ? "text-emerald-500" : "text-amber-500"}>{message}</span>
+    <time className="text-xs tabular-nums" dateTime={report.time}>{date.format(at)}</time>
+    {rows.length > 0 && <details className="min-w-0 w-full">
+      <summary className="w-fit cursor-pointer py-2 text-theme-primary">{labels[0]}</summary>
+      <div className="overflow-x-auto">
+        <table className="w-full text-right text-xs tabular-nums">
+          <thead><tr>{["Mi Fitness", labels[1], fetched, added, conflicts, labels[2], labels[3]].map(label =>
+            <th key={label} scope="col" className="px-2 py-2 first:text-left">{label}</th>)}</tr></thead>
+          <tbody>{rows.map(([key, r]) => <tr key={key} className="border-t border-white/10">
+            <th scope="row" className="px-2 py-2 text-left text-theme-primary">{names[key] ?? key}</th>
+            <td className="whitespace-nowrap px-2">{r.latest ? date.format(new Date(r.latest)) : "—"}</td>
+            {[r.samples, r.added, r.conflicts, r.invalid].map((n, i) =>
+              <td key={i} className={i > 1 && n ? "px-2 text-amber-500" : "px-2"}>{n}</td>)}
+            <td className="px-2">{r.reference ? r.overlap + "/" + r.reference : "—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </details>}
+  </div>;
+}
+
+function ReaderRegistry({ data, language, date }: { data: ActivityData; language: string; date: Intl.DateTimeFormat }) {
+  const [title, fetched, added, conflicts, errors, direct, comparison, backup, logs, none, idle, waiting] = {
+    pl: ["Źródła i synchronizacja", "Odczytano", "Nowe", "Różnice", "Błędy", "Health Connect przez ADB · co 15 min", "Porównanie i sumy dobowe", "Eksport CSV Xiaomi · po dostarczeniu plików", "Logi Mi Fitness · uzupełnianie braków", "Brak raportu", "Bez osobnego zadania USB", "Ostatni odczyt niepełny lub nieudany"],
+    en: ["Sources and sync", "Read", "New", "Differences", "Errors", "Health Connect via ADB · every 15 min", "Comparison and daily totals", "Xiaomi CSV export · on file delivery", "Mi Fitness logs · gap filling", "No report", "No separate USB job", "Last read incomplete or failed"],
+    de: ["Quellen und Synchronisierung", "Gelesen", "Neu", "Abweichungen", "Fehler", "Health Connect über ADB · alle 15 Min.", "Vergleich und Tagessummen", "Xiaomi CSV · nach Dateieingang", "Mi Fitness Protokolle · Lücken schließen", "Kein Bericht", "Kein separater USB-Auftrag", "Letzter Abruf unvollständig oder fehlgeschlagen"],
+  }[language === "pl" || language === "de" ? language : "en"];
+  const phone = data.phone_sync;
+  const items = [
+    ["Venom Health Pilot", direct, data.readers?.pilot, phone?.pilot === "error" || phone?.pilot === "partial"],
+    ["Mi Fitness", logs, phone && { at: phone.time, samples: phone.samples, added: phone.added, conflicts: phone.conflicts, errors: undefined }, phone && phone.state !== "ok"],
+    ["Life Dashboard", comparison, data.readers?.dashboard, false],
+    ["Xiaomi", backup, data.readers?.archive, phone?.inbox === "error"],
+  ] as const;
+  return <details className="text-sm text-theme-secondary">
+    <summary className="w-fit cursor-pointer py-2 text-theme-primary">{title}</summary>
+    <div className="grid gap-2 md:grid-cols-2">{items.map(([name, purpose, r, failed]) =>
+      <div key={name} className="rounded-lg border border-white/10 p-3">
+        <strong className="text-theme-primary">{name}</strong>
+        <p>{purpose}</p>
+        {failed && <p className="text-amber-500">{waiting}</p>}
+        <div className="mt-1 text-xs tabular-nums">{r ? date.format(new Date(r.at)) : none}</div>
+        {r && <p className="mt-1 flex flex-wrap gap-x-3 text-xs tabular-nums">
+          {r.samples != null && <span>{fetched} {r.samples}</span>}
+          {r.added != null && <span>{added} {r.added}</span>}
+          {!!r.conflicts && <span className="text-amber-500">{conflicts} {r.conflicts}</span>}
+          {!!r.errors && <span className="text-amber-500">{errors} {r.errors}</span>}
+        </p>}
+      </div>
+    )}</div>
+    <p className="py-2 text-xs">{idle}</p>
+  </details>;
+}
+
 type ActivitySnapshot = { data: ActivityData; payload: string; readAt: number };
 type QueryResult = {
   period: ActivityPeriod;
@@ -242,22 +332,33 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
     const controller = new AbortController();
     const params = new URLSearchParams({ period });
     let pending = false;
+    let etag: string | null = null;
     async function load() {
       if (pending || controller.signal.aborted) return;
       pending = true;
       try {
         const response = await fetch(api + "/activity/series?" + params, {
           signal: controller.signal, cache: "no-store",
+          headers: etag ? { "If-None-Match": etag } : undefined,
         });
         if (controller.signal.aborted) return;
         if (response.status === 403 || response.status === 401) {
+          etag = null;
           setResult({ period, error: "denied" });
+          return;
+        }
+        if (response.status === 304 && etag) {
+          const readAt = Date.now();
+          setResult(previous => previous?.period === period && previous.snapshot
+            ? { period, snapshot: { ...previous.snapshot, readAt } }
+            : previous);
           return;
         }
         if (!response.ok) throw new Error("Activity request failed");
         const payload = await response.text();
         const incoming = JSON.parse(payload) as ActivityData;
         if (controller.signal.aborted) return;
+        etag = response.headers.get("ETag");
         const readAt = Date.now();
         setResult(previous => {
           const cached = previous?.snapshot;
@@ -380,6 +481,10 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
           </div>
         </dl>}
       </header>
+      {data?.insights && source !== "archive" && <DailyInsights data={data.insights} language={language} timezone={timezone} />}
+      {data?.readers && <ReaderRegistry data={data} language={language} date={date} />}
+      {data?.phone_sync && snapshot && <PhoneReport report={data.phone_sync} language={language}
+        date={date} readAt={snapshot.readAt} />}
       <details className="text-sm text-theme-secondary">
         <summary className="w-fit cursor-pointer py-1 text-theme-primary">{copy.sourceHelp}</summary>
         <p className="pt-1">{copy.sourceHelpText}</p>

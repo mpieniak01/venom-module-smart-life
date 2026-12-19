@@ -1004,17 +1004,24 @@ test("refreshes visible activity when the browser returns to the panel", async (
     else Reflect.deleteProperty(document, "visibilityState");
   });
   let requests = 0;
-  mockWithoutWeather(t, async (path) => {
+  mockWithoutWeather(t, async (path, options) => {
     if (path.endsWith("/devices")) return Response.json([]);
     if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
     requests += 1;
-    return activityResponse("7d", 300 + requests);
+    if (requests > 1) assert.equal(options.headers["If-None-Match"], 'W/"first"');
+    if (requests === 2) return new Response(null, { status: 304 });
+    const response = activityResponse("7d", requests === 1 ? 301 : 302);
+    response.headers.set("ETag", 'W/"first"');
+    return response;
   });
 
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
   const steps = within(await screen.findByRole("region", { name: "Kroki" }));
   assert.ok(await steps.findByText("301 / 301"));
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => assert.equal(requests, 2));
+  assert.ok(steps.getByText("301 / 301"));
   fireEvent(document, new Event("visibilitychange"));
   assert.ok(await steps.findByText("302 / 302"));
 });
@@ -1510,12 +1517,13 @@ test("keeps the Monitoring tile compact and preserves mobile camera details", as
   render(createElement("div", { "data-module-presentation": "embedded" }, createElement(SmartHomePage)));
 
   const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
-  const toggle = tile.getByRole("switch", { name: "Monitoring · Podgląd na żywo" });
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.equal(tile.getAllByRole("switch").length, 1);
+  assert.equal(tile.getByRole("switch", { name: "Monitoring · Praca kamery" }).getAttribute("aria-checked"), "true");
+  assert.ok(tile.getByRole("button", { name: "Podgląd na żywo" }));
   assert.equal(tile.queryByRole("img"), null);
   fireEvent.click(tile.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
   const dialog = within(await screen.findByRole("dialog"));
-  assert.equal(dialog.getByRole("switch", { name: "Monitoring · Praca kamery" }).getAttribute("aria-checked"), "true");
+  assert.equal(dialog.queryByRole("switch", { name: "Monitoring · Praca kamery" }), null);
   assert.ok(await dialog.findByRole("img", { name: "Klatka przekazana do analizy" }));
 });
 
@@ -1559,9 +1567,10 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   render(createElement(SmartHomePage));
   const panel = await screen.findByRole("article", { name: "Monitoring" });
   const preview = within(panel);
-  const toggle = preview.getByRole("switch", { name: "Monitoring · Podgląd na żywo" });
+  const power = preview.getByRole("switch", { name: "Monitoring · Praca kamery" });
   const liveImage = { name: "Podgląd na żywo" };
-  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  const toggle = preview.getByRole("button", liveImage);
+  assert.equal(power.getAttribute("aria-checked"), "true");
   assert.equal(preview.queryByRole("img", liveImage), null);
 
   async function showFrame() {
@@ -1577,9 +1586,30 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   }
 
   fireEvent.click(toggle);
-  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  fireEvent.error(panel.querySelector('img[src$="/live"]'));
+  assert.ok(preview.getByText(/Brak obrazu z kamery/));
+  assert.equal(power.getAttribute("aria-checked"), "true");
+  fireEvent.click(preview.getByRole("button", { name: "Sprawdź ponownie" }));
+  assert.ok(preview.getByRole("button", { name: "Zatrzymaj podgląd" }));
   assert.equal(preview.queryByRole("img", liveImage), null);
   assert.match((await showFrame()).getAttribute("src"), /camera-analysis\/live$/);
+  const pad = within(preview.getByRole("group", { name: "Obrót kamery" }));
+  assert.equal(pad.getAllByRole("button").length, 4);
+  const lens = within(preview.getByRole("group", { name: "Zoom cyfrowy" }));
+  const minus = lens.getByRole("button", { name: "Pomniejsz" });
+  const plus = lens.getByRole("button", { name: "Powiększ" });
+  const slider = lens.getByRole("slider");
+  assert.equal(minus.disabled, true);
+  fireEvent.click(plus);
+  assert.equal(slider.getAttribute("aria-valuetext"), "1,5×");
+  assert.equal(preview.getByRole("img", liveImage).style.transform, "scale(1.5)");
+  fireEvent.change(slider, { target: { value: "6" } });
+  assert.equal(plus.disabled, true);
+  fireEvent.click(minus);
+  assert.equal(slider.value, "5.5");
+  fireEvent.click(lens.getByRole("button", { name: "Resetuj zoom" }));
+  assert.equal(slider.value, "1");
+  assert.deepEqual(commands, []);
   for (const name of ["W lewo", "W górę", "W dół", "W prawo"]) {
     assert.ok(preview.getByRole("button", { name }));
   }
@@ -1632,8 +1662,8 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   ]);
   fireEvent.click(controls.getByRole("button", { name: "Zamknij" }));
   await waitFor(() => assert.equal(screen.queryByRole("dialog"), null));
-  assert.ok(await showFrame());
-  fireEvent.click(toggle);
+  assert.equal(panel.querySelector('img[src$="/live"]'), null);
+  assert.ok(preview.getByRole("button", liveImage));
   fireEvent.click(screen.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
   const details = within(await screen.findByRole("dialog"));
   fireEvent.click(details.getByRole("button", liveImage));
@@ -1700,4 +1730,35 @@ test("shows sender filtering and unknown fields for separate sync deliveries", a
   assert.ok(table.getByText("pulse_v2"));
   assert.ok(table.getByText("?beats"));
   assert.ok(table.getByText("Android · 2"));
+});
+
+test("shows Wi-Fi heart-rate results, failure and stale reports separately", async (t) => {
+  t.after(cleanup);
+  mockWithoutWeather(t, async (path) => {
+    const url = new URL(path, "http://localhost");
+    if (url.pathname.endsWith("/devices")) return Response.json([]);
+    if (url.pathname.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const period = url.searchParams.get("period");
+    const result = await activityResponse(period, 271).json();
+    result.readers = { pilot: { at: new Date().toISOString(), samples: 150, added: 7 } };
+    result.phone_sync = {
+      transport: "wifi", state: period === "30d" ? "error" : period === "90d" ? "offline" : "ok",
+      time: new Date(period === "24h" ? 0 : Date.now()).toISOString(), samples: 267, added: 0,
+      metrics: { heart_rate: { samples: 267, added: 0, invalid: 0, conflicts: 0, reference: 143, overlap: 127, latest: null } },
+    };
+    return Response.json(result);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  assert.ok(await screen.findByText("Pobrano 267 · Nowe 0"));
+  assert.ok(screen.getByText("Mi Fitness · Wi-Fi"));
+  fireEvent.click(screen.getByText("Źródła i synchronizacja"));
+  assert.ok(screen.getByText("Venom Health Pilot"));
+  assert.ok(screen.getByText("Nowe 7"));
+  fireEvent.click(screen.getByText("Szczegóły importu"));
+  assert.ok(screen.getByText("127/143"));
+  for (const [value, label] of [["30d", "Błąd pobierania"], ["90d", "Telefon niedostępny"], ["24h", "Brak aktualnego raportu"]]) {
+    fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value } });
+    assert.ok(await screen.findByText(label));
+  }
 });

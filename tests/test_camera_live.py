@@ -172,3 +172,41 @@ def test_snapshot_switches_to_new_preview_when_previous_viewer_leaves(monkeypatc
             await live.close()
 
     asyncio.run(exercise())
+
+
+def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from venom_module_smart_home.api import smart_home
+
+    closed = []
+    frames = []
+
+    class Live:
+        async def stream(self):
+            try:
+                for frame in frames:
+                    yield frame
+            finally:
+                closed.append(True)
+
+    async def powered(*args):
+        return Live()
+
+    monkeypatch.setattr(smart_home, "powered_camera_live", powered)
+
+    async def exercise():
+        with pytest.raises(HTTPException) as error:
+            await smart_home.camera_live_view("switch.camera", None)
+        assert error.value.status_code == 503
+        assert error.value.detail == "camera_stream_unavailable"
+        frames.extend([b"first", b"second"])
+        response = await smart_home.camera_live_view("switch.camera", None)
+        assert [part async for part in response.body_iterator] == frames
+        response = await smart_home.camera_live_view("switch.camera", None)
+        assert await anext(response.body_iterator) == b"first"
+        await response.background()
+        assert len(closed) == 3
+
+    asyncio.run(exercise())

@@ -9,6 +9,7 @@ import pytest
 from venom_module_smart_home.activity_store import (
     ActivityRecord,
     activity_data,
+    activity_etag,
     open_store,
     upsert_records,
 )
@@ -366,3 +367,21 @@ def test_missing_heart_rate_points_to_last_synced_day(tmp_path):
     history = activity_data(path, "30d", "Europe/Warsaw", now)
     assert "previous_heart_rate" not in history
     assert any(s["metric"] == "heart_rate" for s in history["series"])
+
+
+def test_activity_indexes_and_rolling_window_revision(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    write(path, record("steps", "archive", "2026-01-02T10:00:00", 20,
+                       end="2026-01-02T10:10:00"),
+          record("heart_rate", "health_connect", "2026-01-03T11:00:00", 70))
+    with open_store(path) as connection:
+        stats = {row[0] for row in connection.execute("SELECT idx FROM sqlite_stat1")}
+        assert {"activity_last_import", "activity_last_sync"} <= stats
+
+    def revision(at, period="24h"):
+        return activity_etag(path, period, "UTC", instant("2026-01-03T" + at))
+
+    assert revision("09:59:00") == revision("09:59:30")
+    assert revision("09:59:30") != revision("10:00:01")
+    assert revision("10:00:01") != revision("10:10:01")
+    assert revision("10:59:59", "7d") != revision("11:00:00", "7d")

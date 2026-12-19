@@ -50,7 +50,27 @@ export type SyncRow = {
 };
 export type SyncReport = { sequence: number; at: string; rows: SyncRow[]; truncated: boolean };
 
+export type PhoneSync = {
+  pilot?: "ok" | "partial" | "error";
+  inbox?: "ok" | "idle" | "error";
+  metrics?: Record<string, {
+    samples: number; added: number; conflicts: number; invalid: number;
+    latest: string | null; reference: number; overlap: number;
+  }>;
+  time: string;
+  transport: "wifi" | "usb";
+  state: "ok" | "offline" | "error";
+  samples?: number;
+  added?: number;
+  conflicts?: number;
+};
+
 export type ActivityData = {
+  insights?: import("./activity-insights").Insights;
+  readers?: Partial<Record<"pilot" | "dashboard" | "archive", {
+    at: string; samples: number; added?: number; errors?: number; conflicts?: number;
+  }>>;
+  phone_sync?: PhoneSync;
   sync_reports?: SyncReport[];
   period: ActivityPeriod;
   timezone: string;
