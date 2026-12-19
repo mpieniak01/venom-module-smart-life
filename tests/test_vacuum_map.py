@@ -11,6 +11,8 @@ ROBOT = "vacuum.xiaomi_de_123_ov51gl"
 
 def test_map_summary_limits_scope_and_uses_object_slot():
     assert not map_sensors("vacuum.other")
+    assert not map_sensors("vacuum.xiaomi_zz_123_ov51gl")
+    assert map_sensors("vacuum.xiaomi_i2_123_ov51gl")
     assert not map_sensors("light.xiaomi_de_123_ov51gl")
     room = {"id": 4, "name": "A"}
     states = [
@@ -135,3 +137,17 @@ def test_restore_and_renew_session_only_when_needed(tmp_path, monkeypatch):
     monkeypatch.setattr(maps.requests, "get", lambda *a, **kw: response)
     assert maps.fetch(ROBOT, '{"obj_name":"42/123/0"}') == {"width": 3}
     assert session.restore().service_token == "new"
+
+
+def test_reject_oversized_and_incomplete_map_payload(monkeypatch):
+    import zlib
+
+    import pytest
+
+    from venom_module_smart_home.xiaomi import decoder
+
+    monkeypatch.setattr(decoder, "_MAX_JSON_BYTES", 8)
+    assert decoder._decompress(zlib.compress(b"x" * 8)) == b"x" * 8
+    for payload in (zlib.compress(b"x" * 9), zlib.compress(b"x")[:-1]):
+        with pytest.raises(ValueError):
+            decoder._decompress(payload)

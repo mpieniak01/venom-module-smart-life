@@ -1812,7 +1812,7 @@ test("H40 home map opens directly from the card with a single read", async t => 
   mockFetch(t, async path => {
     if (path.endsWith("/devices")) return Response.json([
       {entity_id:entity, name:"Robot H40", state:"docked", power_control:false},
-      {entity_id:"vacuum.other", name:"Other", state:"docked", power_control:false},
+      {entity_id:"vacuum.xiaomi_zz_123_ov51gl", name:"Other", state:"docked", power_control:false},
     ]);
     if (path.includes("/devices/")) calls.push(path);
     if (path.endsWith("/map")) return Response.json({width:2,height:2,grid:"BAQEBA==",step:50,

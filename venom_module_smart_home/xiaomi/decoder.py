@@ -31,6 +31,17 @@ from Crypto.Util.Padding import pad, unpad
 _IV = b"ABCDEF1234123412"
 
 
+_MAX_JSON_BYTES = 16 * 1024 * 1024
+
+
+def _decompress(payload: bytes) -> bytes:
+    stream = zlib.decompressobj()
+    result = stream.decompress(payload, _MAX_JSON_BYTES + 1)
+    if not stream.eof or len(result) > _MAX_JSON_BYTES:
+        raise ValueError("Invalid or oversized map")
+    return result
+
+
 def decrypt_xiaomi_json_map(raw: bytes, model: str, device_id: str) -> str:
     """Decrypt+decompress a version-2 Xiaomi cloud map blob to its JSON text.
 
@@ -44,7 +55,7 @@ def decrypt_xiaomi_json_map(raw: bytes, model: str, device_id: str) -> str:
         envelope = json.loads(raw)
     except json.JSONDecodeError:
         try:
-            return zlib.decompress(base64.b64decode(raw, validate=True)).decode("utf-8")
+            return _decompress(base64.b64decode(raw, validate=True)).decode("utf-8")
         except (ValueError, zlib.error):
             pass
         raise
@@ -70,4 +81,4 @@ def decrypt_with_model_key(ciphertext: bytes, model: str, device_id: str) -> byt
     decrypt_key = hashlib.md5(enc_key).digest()
 
     plaintext = unpad(AES.new(decrypt_key, AES.MODE_CBC, _IV).decrypt(ciphertext), AES.block_size)
-    return zlib.decompress(plaintext)
+    return _decompress(plaintext)

@@ -108,7 +108,7 @@ function Floor({ plan, t }: { plan: Plan; t: string[] }) {
               onClick={view.zoom === 1 && index >= 0 ? () => focus(id) : undefined} />;
           })}
         </g>
-        {route && <g fill="none" stroke="#fff" strokeWidth={.7 / Math.sqrt(view.zoom)} strokeLinejoin="round" strokeLinecap="round">
+        {route && <g pointerEvents="none" fill="none" stroke="#fff" strokeWidth={.7 / Math.sqrt(view.zoom)} strokeLinejoin="round" strokeLinecap="round">
           {plan.route.map((line, i) => line.length > 1 ? <polyline key={i} points={line.join(" ")} /> :
             <circle key={i} cx={line[0][0]} cy={line[0][1]} r=".35" />)}
         </g>}
@@ -150,7 +150,7 @@ function Floor({ plan, t }: { plan: Plan; t: string[] }) {
 }
 
 export function supportsVacuumMap(entity: string) {
-  return /^vacuum\.xiaomi_[a-z]+_[0-9]+_ov51gl$/.test(entity);
+  return /^vacuum\.xiaomi_(?:de|us|cn|ru|sg|tw|in|i2)_[0-9]+_ov51gl$/.test(entity);
 }
 
 type MapProps = { entity: string; language: string };

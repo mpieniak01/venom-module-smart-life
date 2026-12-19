@@ -5,6 +5,8 @@ import re
 
 from pydantic import BaseModel
 
+H40_ENTITY = re.compile(r"vacuum\.xiaomi_(de|us|cn|ru|sg|tw|in|i2)_([0-9]+)_ov51gl")
+
 
 class MapSummary(BaseModel):
     active: str | None
@@ -15,7 +17,7 @@ class MapSummary(BaseModel):
 
 
 def map_sensors(entity: str) -> list[str]:
-    if not re.fullmatch(r"vacuum\.xiaomi_[a-z]+_[0-9]+_ov51gl", entity):
+    if not H40_ENTITY.fullmatch(entity):
         return []
     return [
         f"sensor.{entity.split('.')[1]}_{suffix}"

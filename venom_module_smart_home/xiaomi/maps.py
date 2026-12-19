@@ -1,25 +1,25 @@
 import base64
 import json
-import re
 import zlib
 from urllib.parse import urlparse
 
 import requests
 
+from ..vacuum_map import H40_ENTITY
 from .decoder import decrypt_xiaomi_json_map
 from .session import LoginRequired, restore, save
 
 
 def fetch(entity: str, state: str) -> dict:
-    match = re.fullmatch(r"vacuum\.xiaomi_(de|us|cn|ru|sg|tw|in|i2)_([0-9]+)_ov51gl", entity)
+    match = H40_ENTITY.fullmatch(entity)
     if not match:
         raise ValueError
     server, did = match.groups()
     ref = json.loads(state)["obj_name"]
     cloud = restore()
-    if not str(cloud.user_id).isdigit() or ref != f"{cloud.user_id}/{did}/0":
-        raise LoginRequired
     try:
+        if not str(cloud.user_id).isdigit() or ref != f"{cloud.user_id}/{did}/0":
+            raise LoginRequired
         for attempt in range(2):
             url = cloud.map_url(server, did, endpoint="get_interim_file_url", obj_name=ref)
             if url:
