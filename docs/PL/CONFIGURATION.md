@@ -732,6 +732,8 @@ do dwóch ocenionych produkcji oraz wspólnych twórców, aktorów lub motywy.
 
 ### Tętno z Mi Fitness przez domowe Wi-Fi
 
+[Inwentaryzacja Windows i harmonogram po stronie Venoma](WINDOWS.md).
+
 Odbiornik działa na Windows z Android SDK, Pythonem 3.13 (py.exe) i aktywnym
 profilem dev w Ubuntu-Venom. Wymaga sparowanego ADB i Mi Fitness 3.60.0i.
 Wyszukaj „debug” na Xiaomi i otwórz bezpośrednio „Debugowanie bezprzewodowe”.
@@ -749,22 +751,21 @@ $sync = "$env:LOCALAPPDATA\Venom\SmartLifeUSB\Sync-HeartRate.ps1"
 .\Enable-HeartRateWifi.ps1
 ```
 
-Przy aktualizacji starszej wersji USB najpierw skopiuj Sync-HeartRate.ps1
-pod wskazaną ścieżkę. Po sprawdzeniu Wi-Fi instalator wyłącza zadanie
-Venom-SmartLife-HeartRate-USB. Venom-SmartLife-HeartRate-WiFi działa co 15 minut
-po zalogowaniu, bez sprawdzania kabla. Wyłączenie zadania zatrzymuje odczyty.
-Opcja `-WifiOnly -DryRun` sprawdza braki bez zapisu.
+Po aktualizacji czytnika z tego wydania włącz harmonogram znacznikiem
+`phone-wifi.enabled` w katalogu danych dev zgodnie z [instrukcją](WINDOWS.md).
+Uruchom API. Windows nie potrzebuje cyklicznych zadań USB ani Wi-Fi.
+Wcześniejsze zadania są wyłączane przy instalacji czytnika Wi-Fi.
 
 Na przypisanym prywatnym profilu Wi-Fi (192.168.1.0/24) skrypt sprawdza
 zapisany adres, szuka usługi TLS przez mDNS i korzysta z pamięci sąsiadów
 Windows, porównując skrót adresu sprzętowego. Potwierdza identyfikator telefonu
 przed i po odczycie. Przy zmianie adresu i niedostępnym mDNS telefon musi być
 widoczny w pamięci sąsiadów pod tym samym adresem sprzętowym. W razie potrzeby
-użyj `-WifiOnly -WifiEndpoint IP:PORT` z pola „Adres IP i port” na Xiaomi.
+sprawdź parowanie ADB i adres w polu „Adres IP i port” na Xiaomi.
 
 W Smart Life → Aktywność użytkownika widać wynik próby, czas, liczbę próbek,
 nowe wpisy i konflikty. Po 35 minutach bez raportu pojawia się ostrzeżenie.
-Plik last.json obok skryptu zawiera liczniki. Raport heart-rate-status.json
+Raport heart-rate-status.json
 w katalogu danych modułu nie zawiera identyfikatorów telefonu ani wartości tętna.
 Czas sprawdzenia nie oznacza czasu ostatniego pomiaru. Zsynchronizuj zegarek
 z Mi Fitness, aby aplikacja zapisała dostępne próbki w rotujących logach HrItem.
@@ -774,9 +775,9 @@ Importer pomija istniejące pomiary i konflikty w tej samej sekundzie UTC.
 
 ### Import wielu pomiarów Mi Fitness
 
-To samo zadanie Wi-Fi co 15 minut obsługuje tętno, tętno spoczynkowe, SpO₂,
+Harmonogram Smart Life co 15 minut obsługuje tętno, tętno spoczynkowe, SpO₂,
 stres, kroki, dystans, kalorie aktywne, obciążenie treningowe, temperaturę
-ciała i skóry, wagę, stanie i sen. Nazwa zadania pozostaje bez zmian.
+ciała i skóry, wagę, stanie i sen.
 Logi są częściowe. Nie zapewniają całej historii, tras GPS ani szczegółów treningu.
 Próbki ruchu telefonu i zegarka są odrębne. Nie należy dodawać ich do sum dobowych.
 W szczegółach importu kreska oznacza brak pomiaru lub podstawy do porównania.
@@ -791,8 +792,7 @@ pełne dni, wartości i braki. Brak danych w logach nie usuwa pomiarów z bazy.
 Pilot na Androidzie udostępnia wyłącznie sparowanej powłoce ADB odczyt migawki
 Health Connect z 72 godzin. Każdy komputer dopuszczony do ADB może ją odczytać.
 Aplikacja nie używa Internetu, własnego harmonogramu ani plików z pomiarami.
-W Windows zadanie Venom-SmartLife-HeartRate-WiFi co 15 minut odbiera migawkę,
-następnie logi Mi Fitness.
+Działające API Smart Life pobiera przez czytnik Windows migawkę i logi Mi Fitness.
 
 Źródła klienta znajdują się w `tools/health-pilot`. W Windows ustaw `JAVA_HOME`
 na JDK 17 i `ANDROID_HOME` na katalog Android SDK z platformą 35 oraz Build Tools

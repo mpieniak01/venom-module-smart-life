@@ -25,6 +25,7 @@ from venom_core.core.module_data_policy import (
     resolve_module_state_path,
 )
 
+from ..activity_scheduler import monitor_phone
 from ..automation_models import PURIFIER_LEVEL_MAX, PURIFIER_LEVEL_MIN, Level
 from ..home_store import SceneConflict, SceneNotFound, SceneStore, StoredScene
 from .activity import router as activity_router
@@ -472,6 +473,7 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
     startup = asyncio.create_task(start_configured_home_assistant())
     automation_task = asyncio.create_task(automation_runtime.run(), name="smart-home-automations")
     tv_task = asyncio.create_task(monitor_smart_tv(), name="smart-tv-catalog")
+    phone_task = asyncio.create_task(monitor_phone(), name="smart-life-phone")
     try:
         try:
             config, token = load_config()
@@ -503,6 +505,8 @@ async def smart_home_lifespan(app: FastAPI) -> AsyncIterator[None]:
         automation_task.cancel()
         tv_task.cancel()
         startup.cancel()
+        phone_task.cancel()
+        await asyncio.gather(phone_task, return_exceptions=True)
         with suppress(asyncio.CancelledError):
             await tv_task
         with suppress(asyncio.CancelledError):
