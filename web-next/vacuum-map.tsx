@@ -219,6 +219,6 @@ export function VacuumMap({ entity, language, autoLoad = false }: MapProps & { a
       {result && <span className="text-xs text-theme-secondary">{t[14]} {result.time.toLocaleTimeString(language)}</span>}
     </div>
     {error && <p role="alert" className="text-sm text-amber-500">{t[error]}</p>}
-    {result && <Floor plan={result.plan} t={t}/>}
+    {result && <Floor key={[result.plan.width, result.plan.height, result.plan.step].join(":")} plan={result.plan} t={t}/>}
   </section>;
 }

@@ -151,3 +151,51 @@ def test_reject_oversized_and_incomplete_map_payload(monkeypatch):
     for payload in (zlib.compress(b"x" * 9), zlib.compress(b"x")[:-1]):
         with pytest.raises(ValueError):
             decoder._decompress(payload)
+
+
+def test_renewal_cannot_restore_disconnected_or_replaced_session(tmp_path, monkeypatch):
+    import pytest
+
+    from venom_module_smart_home.xiaomi import maps, session
+
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    monkeypatch.setattr(session, "SESSION", tmp_path / "session.json")
+    cloud = session.XiaomiCloud()
+    cloud.restore_session("42", "test", "token", "renew")
+    session.save(cloud)
+    monkeypatch.setattr(maps, "restore", lambda: cloud)
+    monkeypatch.setattr(cloud, "map_url", lambda *a, **kw: None)
+    monkeypatch.setattr(cloud, "refresh", lambda: True)
+    with pytest.raises(ValueError, match="Map unavailable"):
+        maps.fetch(ROBOT, '{"obj_name":"42/123/0"}')
+    session.disconnect()
+    with pytest.raises(session.LoginRequired):
+        session.save(cloud, renewal=True)
+    assert not session.SESSION.exists()
+    other = session.XiaomiCloud()
+    other.restore_session("43", "test", "other", "renew")
+    session.save(other)
+    with pytest.raises(session.LoginRequired):
+        session.save(cloud, renewal=True)
+    assert session.restore().user_id == "43"
+
+
+def test_login_uses_private_temporary_qr_even_after_interrupted_login(tmp_path, monkeypatch):
+    import pytest
+
+    from venom_module_smart_home.xiaomi import session
+
+    monkeypatch.setattr(session, "ROOT", tmp_path)
+    (tmp_path / "login.png").write_bytes(b"old")
+    monkeypatch.setattr(session.XiaomiCloud, "qr_begin", lambda self: (b"new", None))
+
+    def poll(self, timeout):
+        (qr,) = tmp_path.glob("login-*.png")
+        assert qr.read_bytes() == b"new"
+        assert qr.stat().st_mode & 0o777 == 0o600
+        return "expired"
+
+    monkeypatch.setattr(session.XiaomiCloud, "qr_poll", poll)
+    with pytest.raises(session.LoginRequired):
+        session.login()
+    assert not list(tmp_path.glob("login-*.png"))

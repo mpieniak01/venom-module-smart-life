@@ -24,9 +24,11 @@ def fetch(entity: str, state: str) -> dict:
             url = cloud.map_url(server, did, endpoint="get_interim_file_url", obj_name=ref)
             if url:
                 break
-            if attempt or not cloud.refresh():
+            if attempt:
+                raise ValueError("Map unavailable after session renewal")
+            if not cloud.refresh():
                 raise LoginRequired
-            save(cloud)
+            save(cloud, renewal=True)
         parsed = urlparse(url)
         if parsed.scheme != "https" or not (parsed.hostname or "").endswith(
             (".mi.com", ".xiaomi.net", ".mi-img.com", ".xiaomi.com", ".mi-fds.com")

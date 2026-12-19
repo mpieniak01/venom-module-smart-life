@@ -26,6 +26,7 @@ class CloudUnreachable(Exception):
 
 class XiaomiCloud:
     def __init__(self):
+        self.session_version: tuple[int, int] | None = None
         self._s = requests.session()
         self._agent = _agent()
         self._device_id = "".join((chr(random.randint(97, 122)) for _ in range(6)))

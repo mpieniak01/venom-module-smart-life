@@ -1778,7 +1778,9 @@ test("H40 downloads on demand and zooms and toggles the route locally", async t 
     if (path.endsWith("/details")) return Response.json({state:"docked", readings:[]});
     if (path.endsWith("/map")) {
       reads++;
-      if (reads > 1) return new Response(null, {status:409});
+      if (reads > 2) return new Response(null, {status:409});
+      if (reads === 2) return Response.json({width:1,height:1,grid:"BA==", step:50, robot:null,dock:null,
+        rooms:[{id:4,name:"Kitchen",center:[0,0]}],route:[]});
       return Response.json({width:2,height:2,grid:"BAQEBA==", step:50, robot:[0,0],dock:[1,1],
         rooms:[{id:4,name:"Kitchen",center:[1,1]}],route:[[[0,0],[1,1]]]});
     }
@@ -1800,9 +1802,14 @@ test("H40 downloads on demand and zooms and toggles the route locally", async t 
   fireEvent.click(dialog.getByLabelText("Cały plan"));
   assert.equal(svg.getAttribute("viewBox"),initial);
   assert.equal(reads,1);
+  fireEvent.click(dialog.getByText("Kitchen"));
+  fireEvent.click(dialog.getByText("Odśwież mapę"));
+  await waitFor(() => assert.equal(svg.isConnected, false));
+  assert.equal(dialog.getByLabelText("Pomniejsz").disabled, true);
+  assert.equal(dialog.getByText("Kitchen").closest("button").getAttribute("aria-pressed"), "false");
   fireEvent.click(dialog.getByText("Odśwież mapę"));
   await dialog.findByText(/Zaloguj ponownie/);
-  assert.equal(reads,2);
+  assert.equal(reads,3);
 });
 
 test("H40 home map opens directly from the card with a single read", async t => {
