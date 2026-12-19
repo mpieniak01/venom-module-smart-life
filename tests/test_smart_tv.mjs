@@ -236,13 +236,27 @@ test("catalog requests the next page only on demand", async t => {
 
 
 function capturePoll(t, delay) {
-  const timer = window.setTimeout;
-  let poll;
+  // React can render the library before its polling effect runs. Keep only
+  // the active poll and advance it explicitly, even on a slow CI runner.
+  const schedule = window.setTimeout.bind(window);
+  const cancel = window.clearTimeout.bind(window);
+  let nextId = -1;
+  let active;
   t.mock.method(window, "setTimeout", (callback, ms, ...args) => {
-    if (ms === delay) poll = callback;
-    return timer(callback, ms, ...args);
+    if (ms !== delay) return schedule(callback, ms, ...args);
+    active = { id: nextId--, callback };
+    return active.id;
   });
-  return () => act(async () => poll());
+  t.mock.method(window, "clearTimeout", id => {
+    if (id === active?.id) active = undefined;
+    else cancel(id);
+  });
+  return async () => {
+    await waitFor(() => assert.ok(active, `Expected an active Smart TV poll after ${delay} ms`));
+    const { callback } = active;
+    active = undefined;
+    await act(async () => callback());
+  };
 }
 
 test("the idle library polls for new crawler recommendations without starting a sync", async t => {
