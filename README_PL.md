@@ -24,6 +24,7 @@ Zrzuty pochodzą z lokalnej instalacji Venoma z 16 grudnia 2026 r. Wykresy aktyw
 [![Kroki i dystans przez siedem dni na danych przykładowych](docs/assets/activity-pl.jpeg)](docs/assets/activity-pl.jpeg)
 
 Wybierz zakres czasu i źródło. Porównaj dzienną liczbę kroków i dystans, a niżej sprawdź sen, tętno, SpO₂, kalorie i ukończone treningi. Filtr źródła pozwala oddzielić synchronizację telefonu od archiwum Mi Fitness. Zanim porównasz dzisiejszy wynik z pełną dobą, sprawdź godzinę ostatniego pomiaru.
+**Synchronizacja telefonu przez Wi-Fi w profilu dev.** Po [konfiguracji czytnika i włączeniu harmonogramu](docs/PL/WINDOWS.md) Smart Life pobiera dane po osiągnięciu gotowości API, a potem co 15 minut. Zamknięcie karty nie zatrzymuje synchronizacji. Zatrzymanie API wstrzymuje odczyty. Windows nie uruchamia w tym celu WSL. Po powrocie Venom uzupełnia dostępne pomiary bez powielania zapisów. Health Pilot udostępnia 72 godziny historii, a zdarzenia ekranu obejmują 26 godzin. Dłuższa przerwa może pozostawić luki.
 
 ## Warunki zewnętrzne
 
