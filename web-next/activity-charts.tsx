@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 
 import { useTheme } from "@/lib/theme";
 
-import { activitySourceColors, activitySourceLabel, formatValue, sleepSegments, stageName,
+import { activitySourceColors, activitySourceLabel, dailySleepBars, formatValue, sleepSegments, stageName,
   type ActivityCopy, type ActivityMetric, type ActivityPeriod, type ActivitySeries,
   type SleepSession } from "./activity-data";
 
@@ -75,7 +75,9 @@ function measurementRange(datasets: { data: ChartPoint[]; borderColor: string }[
   };
 }
 
-export function ActivityChart({ metric, series, period, timezone, copy, language }: {
+export function ActivityChart({ sleepBars, onDay, metric, series, period, timezone, copy, language }: {
+  sleepBars?: ReturnType<typeof dailySleepBars> | null;
+  onDay?: (day: string) => void;
   metric: ActivityMetric;
   series: ActivitySeries[];
   period: ActivityPeriod;
@@ -104,6 +106,45 @@ export function ActivityChart({ metric, series, period, timezone, copy, language
         : period === "all"
           ? { timeZone: timezone, month: "short", year: "numeric" }
           : { timeZone: timezone, day: "numeric", month: "short" });
+      if (sleepBars) {
+        const { points, sessions } = sleepBars;
+        const chart = new Chart(element, {
+          type: "bar",
+          data: {
+            labels: points.map(point => date.format(Date.parse(point.at))),
+            datasets: [
+              { skipNull: true, label: copy.dailySleep, data: points.map(point => point.value),
+                backgroundColor: theme === "venom-light" ? "#6d28d9" : "#b39aff" },
+              ...sessions.map((data, index) => ({
+                skipNull: true, label: copy.sleepNight + " " + (index + 1), data,
+                backgroundColor: theme === "venom-light" ? "#047857" : "#34d399",
+              })),
+            ],
+          },
+          options: {
+            onClick: (_, elements) => {
+              const point = points[elements[0]?.index];
+              if (point?.day && point.value != null) onDay?.(point.day);
+            },
+            animation: false, maintainAspectRatio: false,
+            datasets: { bar: { borderRadius: 3, maxBarThickness: 26 } },
+            interaction: { mode: "index", intersect: false },
+            plugins: {
+              legend: { display: false },
+              tooltip: { callbacks: { label: item =>
+                item.dataset.label + " · " + formatValue(item.parsed.y ?? 0, "min", language) } },
+            },
+            scales: {
+              x: { grid: { display: false }, ticks: { color: axis, maxRotation: 0, maxTicksLimit: 7 } },
+              y: { beginAtZero: true, grid: { color: grid },
+                ticks: { color: axis, maxTicksLimit: 5, stepSize: 60,
+                  callback: value => formatValue(Number(value), "min", language) } },
+            },
+          },
+        });
+        destroyChart = () => chart.destroy();
+        return;
+      }
       const datasets = series.map(item => {
         const color = colors[item.source];
         return {
@@ -173,7 +214,7 @@ export function ActivityChart({ metric, series, period, timezone, copy, language
       destroyChart = () => chart.destroy();
     }).catch(() => undefined);
     return () => { cancelled = true; destroyChart?.(); };
-  }, [bar, copy, language, metric, period, series, theme, timezone, unit]);
+  }, [bar, copy, language, metric, onDay, period, series, sleepBars, theme, timezone, unit]);
   return <canvas ref={canvas} role="img" aria-label={copy.metrics[metric]} />;
 }
 

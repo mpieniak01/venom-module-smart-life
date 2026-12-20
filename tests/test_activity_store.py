@@ -263,7 +263,10 @@ def test_sleep_total_counts_one_complete_session_per_writer_and_start(tmp_path):
 
     data = activity_data(path, "7d", "Europe/Warsaw", now)
     assert by_series(data, "sleep", "health_connect")["points"][-1]["value"] == 425
+    point = by_series(data, "sleep", "health_connect")["points"][-1]
+    assert sorted(point["sleep_minutes"]) == [25, 400]
     assert len(data["sleep_sessions"]) == 4
+    assert [s["counted"]["minutes"] for s in data["sleep_sessions"] if s["counted"]] == [25, 400]
 
 
 @pytest.mark.parametrize("origin", ["com.xiaomi.wearable", None])
@@ -385,3 +388,40 @@ def test_activity_indexes_and_rolling_window_revision(tmp_path):
     assert revision("09:59:30") != revision("10:00:01")
     assert revision("10:00:01") != revision("10:10:01")
     assert revision("10:59:59", "7d") != revision("11:00:00", "7d")
+
+
+def test_wake_day_sleep_total_with_revision_overlap_and_nap(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-04T16:00")
+    night = record("sleep", "health_connect", "2026-12-03T22:00", 180,
+                   end="2026-12-04T01:00", details={"origin": "com.xiaomi.wearable"})
+    full = replace(night, external_id="full", end=instant("2026-12-04T05:00"), value=419)
+    nap = record("sleep", "mi_fitness", "2026-12-04T12:00", 30, end="2026-12-04T12:30")
+    duplicate = replace(nap, start=instant("2026-12-04T12:15"), external_id="extended",
+                        end=instant("2026-12-04T12:45"))
+    yesterday = record("sleep", "health_connect", "2026-12-03T17:00", 30,
+                       end="2026-12-03T17:30")
+    write(path, yesterday, night)
+    assert activity_data(path, "24h", "Europe/Warsaw", now)["today_totals"]["sleep"]["value"] == 180
+    write(path, full, nap, duplicate)
+    data = activity_data(path, "24h", "Europe/Warsaw", now)
+    assert data["today_totals"]["sleep"]["value"] == 464
+    assert len(data["sleep_sessions"]) == 5
+    weekly = activity_data(path, "7d", "Europe/Warsaw", now)
+    assert by_series(weekly, "sleep", "health_connect")["latest"]["value"] == 464
+
+
+def test_sleep_overlap_excludes_awake_prefix(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    stages = [
+        {"stage": "light", "start": "2026-12-04T01:00Z", "end": "2026-12-04T01:55Z"},
+        {"stage": "awake", "start": "2026-12-04T01:55Z", "end": "2026-12-04T02:05Z"},
+        {"stage": "deep", "start": "2026-12-04T02:05Z", "end": "2026-12-04T03:00Z"},
+    ]
+    first = record("sleep", "health_connect", "2026-12-04T01:00", 110,
+                   end="2026-12-04T03:00", details={"stages": stages})
+    second = record("sleep", "health_connect", "2026-12-04T02:00", 115,
+                    end="2026-12-04T04:00")
+    write(path, first, second, replace(second, source="mi_fitness"))
+    data = activity_data(path, "24h", "Europe/Warsaw", instant("2026-12-04T10:00"))
+    assert data["today_totals"]["sleep"]["value"] == 170

@@ -10,7 +10,7 @@ const { default: SmartHomePage } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/page.tsx",
 );
 
-const { formatValue, selectActivityPeriodSeries, summarizeActivity } = createRequire(import.meta.url)(
+const { dailySleepBars, formatValue, selectActivityPeriodSeries, summarizeActivity } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/activity-data.ts",
 );
 
@@ -1085,7 +1085,7 @@ test("applies the activity source to values, tables and workouts without another
   assert.equal(reads, 1);
 });
 
-test("selects each Health Connect sleep session when the start time is shared", async (t) => {
+test("selects wake days and hides superseded sleep records", async (t) => {
   t.after(cleanup);
   mockWithoutWeather(t, async path => {
     if (path.endsWith("/devices")) return Response.json([]);
@@ -1093,7 +1093,8 @@ test("selects each Health Connect sleep session when the start time is shared", 
     const data = await activityResponse("7d", 300).json();
     const session = { source: "health_connect", start: "2026-12-03T00:01:00Z", stages: [] };
     data.sleep_sessions = [
-      { ...session, id: "shorter", end: "2026-12-03T05:01:00Z", value: 300 },
+      { ...session, id: "shorter", counted: null, end: "2026-12-03T05:01:00Z", value: 300 },
+      { ...session, id: "previous", start: "2026-12-02T00:01:00Z", end: "2026-12-02T05:01:00Z", value: 300 },
       { ...session, id: "longer", end: "2026-12-03T06:01:00Z", value: 360 },
     ];
     return Response.json(data);
@@ -1102,13 +1103,13 @@ test("selects each Health Connect sleep session when the start time is shared", 
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
   const sleep = within(await screen.findByRole("region", { name: "Sen" }));
-  const picker = await sleep.findByRole("combobox", { name: "Sesja snu" });
-  assert.deepEqual(Array.from(picker.options, option => option.value), ["longer", "shorter"]);
-  assert.equal(picker.value, "longer");
+  const picker = await sleep.findByRole("combobox", { name: "Dzień snu" });
+  assert.deepEqual(Array.from(picker.options, option => option.value), ["2026-12-03", "2026-12-02"]);
+  assert.equal(picker.value, "2026-12-03");
   assert.ok(sleep.getByText("01:01 – 07:01"));
 
-  fireEvent.change(picker, { target: { value: "shorter" } });
-  assert.equal(picker.value, "shorter");
+  fireEvent.change(picker, { target: { value: "2026-12-02" } });
+  assert.equal(picker.value, "2026-12-02");
   assert.ok(sleep.getByText("01:01 – 06:01"));
 });
 
@@ -1838,4 +1839,34 @@ test("H40 home map opens directly from the card with a single read", async t => 
   await within(dialog).findByRole("img", {name:"Mapa sprzątania"});
   assert.equal(calls.length, 1);
   assert.ok(calls[0].endsWith("/devices/" + entity + "/map"));
+});
+
+test("sleep bars show the wake-day total and only distinct contributions on multi-session days", () => {
+  const point = (day, value, sleep_minutes) => ({ day, at: day + "T00:00:00Z", value, sleep_minutes });
+  const result = dailySleepBars([
+    { source: "archive", points: [point("2026-12-20", 200)] },
+    { source: "health_connect", points: [
+      point("2026-12-19", 524, [524]), point("2026-12-20", 401, [25, 376]),
+    ] },
+  ]);
+  assert.deepEqual(result.points.map(p => p.value), [524, 401]);
+  assert.deepEqual(result.sessions, [[null, 376], [null, 25]]);
+});
+
+test("splits a completed sleep at a one-minute awakening without adding the partial record", () => {
+  const day = "2026-12-20";
+  const at = time => day + "T" + time + ":00Z";
+  const start = at("01:12"), end = at("07:29");
+  const series = [{ source: "health_connect", points: [{ day, at: start, value: 376, sleep_minutes: [376] }] }];
+  const complete = { start, end, counted: { end, minutes: 376 }, stages: [
+    { start, end: at("03:00"), stage: "deep" },
+    { start: at("03:00"), end: at("04:32"), stage: "light" },
+    { start: at("04:32"), end: at("04:33"), stage: "awake" },
+    { start: at("04:33"), end, stage: "rem" },
+  ] };
+  const partial = { start, end: at("04:32"), counted: null };
+  const bars = dailySleepBars(series, [partial, complete], "Europe/Warsaw");
+  assert.deepEqual(bars.sessions, [[200], [176]]);
+  assert.equal(bars.points[0].value, 376);
+  assert.deepEqual(dailySleepBars(series, [{ ...complete, stages: [] }]).sessions, []);
 });

@@ -331,6 +331,7 @@ def _make_window(period: str, timezone: str, now: datetime | None) -> _Window:
 
 @dataclass(slots=True)
 class _Bucket:
+    sleep_minutes: list[float] | None = None
     total: float = 0.0
     values: int = 0
     low: float | None = None
@@ -370,6 +371,7 @@ class _Bucket:
             "high": self.high,
             "count": self.count,
             "coverage_days": self.coverage_days,
+            **({"sleep_minutes": self.sleep_minutes} if self.sleep_minutes else {}),
             "partial": self.partial,
         }
 
@@ -411,8 +413,57 @@ def _prefer_sleep_sessions(rows: Iterable[sqlite3.Row]) -> Iterator[sqlite3.Row]
     yield from (row for _, row in preferred.values())
 
 
+def _sleep_minutes(row, cutoff):
+    """Count only the prefix preceding a later overlapping session."""
+    if cutoff is None or row["end_at"] <= cutoff:
+        return row["value"]
+    if row["start_at"] >= cutoff:
+        return 0
+    boundary = datetime.fromisoformat(cutoff)
+    stages = json.loads(row["details"]).get("stages")
+    if not stages:
+        # Without stages only the duration outside the overlap is certain.
+        overlap = datetime.fromisoformat(row["end_at"]) - boundary
+        return max(0, row["value"] - overlap.total_seconds() / 60)
+    seconds = 0.0
+    for stage in stages:
+        if stage["stage"] in {"light", "deep", "rem", "sleeping"}:
+            left = datetime.fromisoformat(stage["start"])
+            right = min(boundary, datetime.fromisoformat(stage["end"]))
+            seconds += max(0, (right - left).total_seconds())
+    return min(row["value"], seconds / 60)
+
+
+def _daily_sleep(rows, window):
+    """Combine live sleep by local wake date without changing stored sessions."""
+    days = defaultdict(list)
+    for row in _prefer_sleep_sessions(rows):
+        if (row["metric"] != "sleep" or row["day"] or not row["end_at"]
+                or row["source"] == "archive" or row["value"] is None):
+            yield row
+            continue
+        wake = datetime.fromisoformat(row["end_at"])
+        if window.start is None or wake >= window.start:
+            days[wake.astimezone(window.zone).date()].append(row)
+    for sessions in days.values():
+        # Keep a single daily series so a nap from another reader also contributes.
+        source = "health_connect" if any(
+            r["source"] == "health_connect" for r in sessions
+        ) else sessions[0]["source"]
+        cutoff = None
+        for row in sorted(sessions, key=lambda r: (r["end_at"], r["value"]), reverse=True):
+            minutes = _sleep_minutes(row, cutoff)
+            counted_end = min(cutoff or row["end_at"], row["end_at"])
+            cutoff = min(cutoff or row["start_at"], row["start_at"])
+            if minutes:
+                yield dict(
+                    row, value=minutes, source=source,
+                    counted_end=counted_end, original_source=row["source"],
+                )
+
+
 def _buckets(
-    rows: Iterable[sqlite3.Row], window: _Window
+    rows: Iterable[sqlite3.Row], window: _Window, contributions: dict
 ) -> tuple[
     dict[tuple[str, str], dict[date | datetime, _Bucket]],
     dict[str, set[str | None]],
@@ -424,7 +475,7 @@ def _buckets(
     health_origins: dict[str, set[str | None]] = defaultdict(set)
     from_at = _utc_iso(window.start) if window.start else ""
     step_end: dict[tuple[str, bool], str] = {}
-    for row in _prefer_sleep_sessions(rows):
+    for row in _daily_sleep(rows, window):
         raw_metric, source, value = row["metric"], row["source"], row["value"]
         is_synced_sample = window.short and raw_metric in _SHORT_SAMPLE_METRICS
         metric = _SHORT_SAMPLE_METRICS.get(raw_metric, raw_metric)
@@ -458,6 +509,10 @@ def _buckets(
                     continue
             if metric == "steps" and end is not None:
                 step_end[step_key] = end
+        if metric == "sleep" and "counted_end" in row.keys():
+            contributions[row["original_source"], row["external_id"]] = {
+                "end": row["counted_end"], "minutes": value,
+            }
         key = _row_bucket_key(row, metric, window)
         if source == "health_connect":
             health_origins[metric].add(origin)
@@ -466,6 +521,10 @@ def _buckets(
         bucket.add(value, details.get("low"), details.get("high"), details.get("count", 1), partial)
         if not window.short:
             bucket.coverage_days = 1
+            if metric == "sleep" and row["day"] is None and window.period != "all":
+                if bucket.sleep_minutes is None:
+                    bucket.sleep_minutes = []
+                bucket.sleep_minutes.append(value)
     if not window.short:
         _mark_partial_days(groups, window.today)
     return groups, health_origins, set(synced_intervals) | phone_groups
@@ -777,9 +836,21 @@ def activity_data(
             """,
             (*measured_metrics, _utc_iso(window.now), *_SHORT_SAMPLE_METRICS),
         ).fetchone()[0]
-        groups, health_origins, synced_samples = _buckets(_read_buckets(connection, window), window)
+        contributions = {}
+        groups, health_origins, synced_samples = _buckets(
+            _read_buckets(connection, window), window, contributions
+        )
         if window.short:
             data["today_totals"] = _read_today_totals(connection, window)
+            sleep = [
+                bucket.total
+                for (metric, source), buckets in groups.items()
+                if metric == "sleep" and source != "archive"
+                for hour, bucket in buckets.items()
+                if hour.astimezone(window.zone).date() == window.today
+            ]
+            if sleep:
+                data["today_totals"]["sleep"] = {"value": sum(sleep), "unit": "min", "at": None}
         if period != "today" and not groups.get(("heart_rate", "health_connect")):
             last_heart = connection.execute(
                 """
@@ -828,8 +899,13 @@ def activity_data(
                 }
             )
         data["sleep_sessions"] = [
-            _sleep_session(item)
-            for item in _read_details(connection, "sleep", window, _MAX_SLEEP_SESSIONS)
+            {
+                **_sleep_session(item),
+                "counted": contributions.get((item["source"], item["external_id"])),
+            }
+            for item in _read_details(
+                connection, "sleep", window, _MAX_SLEEP_SESSIONS if period == "all" else -1
+            )
         ]
         data["workouts"] = [
             _workout(item) for item in _read_details(connection, "workout", window, _MAX_WORKOUTS)

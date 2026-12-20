@@ -8,7 +8,7 @@ import { useTheme } from "@/lib/theme";
 
 import { ActivityChart, SleepTimeline } from "./activity-charts";
 import {
-  activityCopy, activityPeriods, activitySourceColors, activitySourceFilters, activitySourceLabel, activityTotalMetrics,
+  activityCopy, dailySleepBars, activityPeriods, activitySourceColors, activitySourceFilters, activitySourceLabel, activityTotalMetrics,
   activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, type ActivityCopy, type ActivityData, type PhoneSync, type ActivityMetric,
   type ActivityPeriod, type ActivitySeries, type ActivitySource, type ActivitySourceFilter, type ActivityTotal, type SleepSession,
 } from "./activity-data";
@@ -32,36 +32,54 @@ const headlineSourceOrder = { health_connect: 0, mi_fitness: 1, archive: 2, andr
 const selectClass = "min-h-11 rounded-xl border border-theme bg-theme-overlay-strong px-3 text-theme-primary";
 const columnClass = "p-2 align-top";
 
-function SleepSessions({ sessions, copy, language, timezone }: {
+function SleepSessions({ sessions, points, picked, onDay, copy, language, timezone }: {
   sessions: SleepSession[];
+  points: ActivitySeries["points"];
+  picked: string;
+  onDay: (day: string) => void;
   copy: ActivityCopy;
   language: string;
   timezone: string;
 }) {
-  const [picked, setPicked] = useState("");
-  const session = sessions.find(item => item.id === picked) ?? sessions[0];
-  const date = new Intl.DateTimeFormat(language, { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
-
-  const occurrences = new Map<string, number>();
-  const options = sessions.map(item => {
-    const duration = item.value == null ? copy.noValue : formatValue(item.value, "min", language);
-    const label = date.format(new Date(item.end)) + " · " + activitySourceLabel(item, copy) + " · " + duration;
-    const count = (occurrences.get(label) ?? 0) + 1;
-    occurrences.set(label, count);
-    return { id: item.id, label: count > 1 ? label + " (" + count + ")" : label };
-  });
-
+  const local = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone });
+  const date = new Intl.DateTimeFormat(language, { timeZone: "UTC", dateStyle: "medium" });
+  const days = new Map<string, { total: number; sessions: SleepSession[] }>();
+  for (const point of points) {
+    if (point.day && point.value != null) days.set(point.day, { total: point.value, sessions: [] });
+  }
+  for (const item of sessions) {
+    if (item.source !== "archive" && item.counted === null) continue;
+    const day = local.format(new Date(item.end));
+    const entry = days.get(day) ?? { total: 0, sessions: [] };
+    const session = item.counted
+      ? { ...item, end: item.counted.end, value: item.counted.minutes } : item;
+    entry.sessions.push(session);
+    days.set(day, entry);
+  }
+  for (const [day, entry] of days) {
+    if (entry.sessions.some(item => item.source !== "archive")) {
+      entry.sessions = entry.sessions.filter(item => item.source !== "archive");
+    }
+    entry.sessions.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    if (!points.length) entry.total = entry.sessions.reduce((sum, item) => sum + (item.value ?? 0), 0);
+    else if (!entry.total) days.delete(day);
+  }
+  const keys = [...days.keys()].sort().reverse();
+  if (!keys.length) return null;
+  const selected = days.has(picked) ? picked : keys[0];
+  const visible = days.get(selected)!.sessions;
   return (
     <div className="space-y-3">
-      {sessions.length > 1 && <label className="grid min-w-0 grid-cols-1 gap-1 text-sm text-theme-secondary">
-        {copy.sleepNight}
-        <select className={selectClass + " w-full min-w-0"} value={session.id} onChange={event => setPicked(event.target.value)}>
-          {options.map(item => <option key={item.id} value={item.id}>
-            {item.label}
+      <label className="grid min-w-0 grid-cols-1 gap-1 text-sm text-theme-secondary">
+        {copy.sleepDay}
+        <select className={selectClass + " w-full min-w-0"} value={selected} onChange={event => onDay(event.target.value)}>
+          {keys.map(day => <option key={day} value={day}>
+            {date.format(new Date(day))} · {formatValue(days.get(day)!.total, "min", language)}
           </option>)}
         </select>
-      </label>}
-      <SleepTimeline session={session} copy={copy} language={language} timezone={timezone} />
+      </label>
+      {visible.map(session => <SleepTimeline key={session.id} session={session} copy={copy} language={language} timezone={timezone} />)}
+      {!visible.length && <p className="text-sm text-theme-secondary">{copy.noStages}</p>}
     </div>
   );
 }
@@ -143,6 +161,11 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   const summarySeries = periodSelection?.series ?? leading;
   const summary = summarySeries ? summarizeActivity(summarySeries, period, timezone) : null;
   const hourly = period === "24h" && activityTotalMetrics.has(metric);
+  const [pickedDay, setPickedDay] = useState("");
+  const sleepBars = useMemo(() =>
+    metric === "sleep" && period !== "24h" && period !== "all"
+      ? dailySleepBars(series, sessions, timezone) : null,
+  [metric, period, series, sessions, timezone]);
   const pointLabel = period === "all" ? copy.perMonth : period !== "24h" ? copy.perDay :
     hourly ? copy.perHour : copy.raw;
   const hasChart = series.some(item => item.points.some(point => point.value != null));
@@ -160,7 +183,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
                 {formatValue(todayTotal.value, todayTotal.unit, language)}
               </p>
               <p className="text-xs text-theme-secondary">
-                {copy.todayTotal}
+                {metric === "sleep" ? copy.sleepTotal : copy.todayTotal}
                 {todayTotal.at && <> · <time dateTime={todayTotal.at}>{date.format(new Date(todayTotal.at))}</time></>}
               </p>
             </>
@@ -190,14 +213,23 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
       </header>
       <div className="relative min-w-0" style={{ height: 184 }}>
         {loading ? <div className="h-full rounded-xl bg-theme-overlay" aria-hidden /> :
-          hasChart ? <ActivityChart metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
+          hasChart ? <ActivityChart sleepBars={sleepBars} onDay={setPickedDay} metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
             : history ?? <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
       </div>
       {!loading && hasChart && history}
       {hasChart && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-theme-secondary">
         <span>{pointLabel}</span>
         <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={copy.source}>
-          {series.map(item => <li key={item.source} className="inline-flex items-center gap-1.5">
+          {sleepBars ? <>
+            <li className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-sm" style={{ backgroundColor: theme === "venom-light" ? "#6d28d9" : "#b39aff" }} />
+              {copy.dailySleep}
+            </li>
+            {sleepBars.sessions.length > 0 && <li className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-sm" style={{ backgroundColor: theme === "venom-light" ? "#047857" : "#34d399" }} />
+              {copy.sleepNight}
+            </li>}
+          </> : series.map(item => <li key={item.source} className="inline-flex items-center gap-1.5">
             <span className="block size-2 shrink-0" style={{
               backgroundColor: colors[item.source],
               borderRadius: item.source === "mi_fitness" ? "50%" : 1,
@@ -207,8 +239,8 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
           </li>)}
         </ul>
       </div>}
-      {metric === "sleep" && sessions.length > 0 &&
-        <SleepSessions sessions={sessions} copy={copy} language={language} timezone={timezone} />}
+      {metric === "sleep" && (sessions.length > 0 || sleepBars?.points.length) &&
+        <SleepSessions picked={pickedDay} onDay={setPickedDay} points={sleepBars?.points ?? []} sessions={sessions} copy={copy} language={language} timezone={timezone} />}
       {hasChart && <div className="mt-auto">
         <ActivityTable series={series} period={period} timezone={timezone} copy={copy} language={language} label={label} />
       </div>}

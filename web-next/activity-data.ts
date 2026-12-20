@@ -17,6 +17,7 @@ export type ActivityPoint = {
   high?: number | null;
   count: number;
   coverage_days?: number;
+  sleep_minutes?: number[];
   partial: boolean;
 };
 
@@ -38,6 +39,7 @@ export type SleepSession = ActivityProvenance & {
   end: string;
   value: number | null;
   stages: SleepStage[];
+  counted?: { end: string; minutes: number } | null;
   score?: number | null;
 };
 
@@ -106,11 +108,11 @@ const messages = {
     details: "Pokaż dane", time: "Czas", source: "Źródło", value: "Wartość", noValue: "Brak pomiaru",
     partial: "Niepełny okres", coverage: "Dni z danymi", combinedSources: "Archiwum i dane bieżące", periodTotal: "Suma okresu", periodAverage: "Średnia okresu", daySamples: "Liczba próbek",
     perMonth: "Według miesięcy", perDay: "Według dni", raw: "Odczyty", perHour: "Według godzin",
-    lastSession: "Przebieg sesji snu", sleepNight: "Sesja snu", workoutName: "Aktywność",
+    sleepDay: "Dzień snu", lastSession: "Przebieg sesji snu", sleepNight: "Odcinek snu", workoutName: "Aktywność",
     phases: "Fazy snu", score: "Wynik snu", noStages: "Brak danych o fazach.", workouts: "Treningi",
     periods: { "24h": "24 godziny", "7d": "7 dni", "30d": "30 dni", "90d": "90 dni", all: "Całość" },
     sources: { archive: "Archiwum Mi Fitness", mi_fitness: "Próbka Mi Fitness", android: "Próbka Androida", health_connect: "Health Connect" },
-    todayTotal: "Dzisiaj · Health Connect", lastHour: "Ostatnia godzina z danymi",
+    dailySleep: "Suma dobowa", sleepTotal: "Dzisiaj · sen i drzemki", todayTotal: "Dzisiaj · Health Connect", lastHour: "Ostatnia godzina z danymi",
     dailySource: "Health Connect · Sumy dobowe", liveMiFitness: "Mi Fitness · przez Health Connect",
     sourceHelp: "Skąd są dane?",
     sourceHelpText: "Health Connect liczy sumy dobowe według priorytetów źródeł. Próbki i archiwum mają własne serie, także gdy obejmują ten sam dzień.",
@@ -134,11 +136,11 @@ const messages = {
     details: "Show data", time: "Time", source: "Source", value: "Value", noValue: "No measurement",
     partial: "Partial period", coverage: "Days with data", combinedSources: "Archive and live data", periodTotal: "Period total", periodAverage: "Period average", daySamples: "Sample count",
     perMonth: "By month", perDay: "By day", raw: "Readings", perHour: "By hour",
-    lastSession: "Sleep session timeline", sleepNight: "Sleep session", workoutName: "Activity",
+    sleepDay: "Sleep day", lastSession: "Sleep session timeline", sleepNight: "Sleep interval", workoutName: "Activity",
     phases: "Sleep stages", score: "Sleep score", noStages: "No sleep stage data.", workouts: "Workouts",
     periods: { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", all: "All time" },
     sources: { archive: "Mi Fitness archive", mi_fitness: "Mi Fitness sample", android: "Android sample", health_connect: "Health Connect" },
-    todayTotal: "Today · Health Connect", lastHour: "Last hour with data",
+    dailySleep: "Daily total", sleepTotal: "Today · sleep and naps", todayTotal: "Today · Health Connect", lastHour: "Last hour with data",
     dailySource: "Health Connect · Daily totals", liveMiFitness: "Mi Fitness · via Health Connect",
     sourceHelp: "Where does the data come from?",
     sourceHelpText: "Health Connect calculates daily totals using source priorities. Samples and archive data have their own series, including on days they overlap.",
@@ -162,11 +164,11 @@ const messages = {
     details: "Daten anzeigen", time: "Zeit", source: "Quelle", value: "Wert", noValue: "Keine Messung",
     partial: "Unvollständiger Zeitraum", coverage: "Tage mit Daten", combinedSources: "Archiv und aktuelle Daten", periodTotal: "Summe im Zeitraum", periodAverage: "Durchschnitt im Zeitraum", daySamples: "Anzahl der Messungen",
     perMonth: "Nach Monat", perDay: "Nach Tag", raw: "Messwerte", perHour: "Nach Stunde",
-    lastSession: "Verlauf der Schlafsitzung", sleepNight: "Schlafsitzung", workoutName: "Aktivität",
+    sleepDay: "Schlaftag", lastSession: "Verlauf der Schlafsitzung", sleepNight: "Schlafabschnitt", workoutName: "Aktivität",
     phases: "Schlafphasen", score: "Schlafbewertung", noStages: "Keine Schlafphasendaten.", workouts: "Trainingseinheiten",
     periods: { "24h": "24 Stunden", "7d": "7 Tage", "30d": "30 Tage", "90d": "90 Tage", all: "Gesamter Zeitraum" },
     sources: { archive: "Mi Fitness-Archiv", mi_fitness: "Mi-Fitness-Stichprobe", android: "Android-Stichprobe", health_connect: "Health Connect" },
-    todayTotal: "Heute · Health Connect", lastHour: "Letzte Stunde mit Daten",
+    dailySleep: "Tagessumme", sleepTotal: "Heute · Schlaf und Nickerchen", todayTotal: "Heute · Health Connect", lastHour: "Letzte Stunde mit Daten",
     dailySource: "Health Connect · Tagessummen", liveMiFitness: "Mi Fitness · über Health Connect",
     sourceHelp: "Woher kommen die Daten?",
     sourceHelpText: "Health Connect berechnet Tagessummen nach Quellenpriorität. Stichproben und Archivdaten haben eigene Reihen, auch wenn sie denselben Tag abdecken.",
@@ -286,4 +288,52 @@ export function sleepSegments(session: SleepSession) {
 export function activitySourceColors(theme: string): Record<ActivitySource, string> {
   return theme === "venom-light" ? { archive: "#475569", mi_fitness: "#0369a1", android: "#a21caf", health_connect: "#047857" }
     : { archive: "#94a3b8", mi_fitness: "#38bdf8", android: "#e879f9", health_connect: "#34d399" };
+}
+
+function sleepIntervals(session: SleepSession, counted: NonNullable<SleepSession["counted"]>) {
+  const intervals: number[] = [];
+  let minutes = 0;
+  for (const segment of sleepSegments({ ...session, end: counted.end })) {
+    if (["awake", "awake_in_bed", "out_of_bed"].includes(segment.stage)) {
+      if (minutes) intervals.push(minutes);
+      minutes = 0;
+    } else if (["light", "deep", "rem", "sleeping"].includes(segment.stage)) {
+      minutes += (segment.end - segment.start) / 60000;
+    } else {
+      return [counted.minutes];
+    }
+  }
+  if (minutes) intervals.push(minutes);
+  // Never infer extra sleep from incomplete stages or override the reported total.
+  const sum = intervals.reduce((a, b) => a + b, 0);
+  return Math.abs(sum - counted.minutes) < 0.001 ? intervals : [counted.minutes];
+}
+
+export function dailySleepBars(series: ActivitySeries[], records: SleepSession[] = [], timezone = "UTC") {
+  const local = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone });
+  const intervals = new Map<string, number[]>();
+  for (const record of [...records].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))) {
+    if (!record.counted) continue;
+    const day = local.format(new Date(record.end));
+    const parts = intervals.get(day) ?? [];
+    parts.push(...sleepIntervals(record, record.counted));
+    intervals.set(day, parts);
+  }
+  const days = new Map<string, ActivityPoint>();
+  for (const source of ["health_connect", "mi_fitness", "archive"]) {
+    for (const point of series.find(item => item.source === source)?.points ?? []) {
+      if (point.day && days.get(point.day)?.value == null) days.set(point.day, point);
+    }
+  }
+  const points = [...days.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const parts = points.map(point => {
+    const slices = intervals.get(point.day ?? "");
+    if (slices && point.value != null &&
+        Math.abs(slices.reduce((a, b) => a + b, 0) - point.value) < 0.001) return slices;
+    return [...(point.sleep_minutes ?? [])].reverse();
+  });
+  const count = parts.reduce((max, day) => Math.max(max, day.length), 0);
+  const sessions = Array.from({ length: count > 1 ? count : 0 }, (_, index) =>
+    parts.map(day => day.length > 1 ? day[index] ?? null : null));
+  return { points, sessions };
 }
