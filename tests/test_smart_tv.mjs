@@ -340,3 +340,27 @@ test("cached titles are visible before the initial background sync completes", a
   sync.resolve(Response.json({}));
   await waitFor(() => assert.equal(reads, 2));
 });
+
+test("a successful revision clears a library error and resumes polling", async t => {
+  t.after(cleanup);
+  const poll = capturePoll(t, 15000);
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (!path.endsWith("/state?compact=true")) return Response.json({});
+    reads++;
+    if (reads === 2 || reads === 3) return Response.json({}, { status: 502 });
+    return Response.json(library());
+  });
+  const view = revision => createElement(SmartTV, { language: "pl", deviceId: "", revision });
+  const { rerender } = render(view(0));
+  await screen.findByText("Devs");
+  rerender(view(1));
+  await screen.findByRole("alert");
+  await act(async () => rerender(view(2)));
+  assert.ok(screen.getByRole("alert"));
+  assert.ok(screen.getByText("Devs"));
+  rerender(view(3));
+  await waitFor(() => assert.ok(!screen.queryByRole("alert")));
+  await poll();
+  assert.equal(reads, 5);
+});

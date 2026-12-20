@@ -1914,3 +1914,29 @@ test("TV power reconciles delayed standby and disables the pad when unreachable"
   await screen.findByText("Niedostępne");
   assert.equal(toggle.disabled, true);
 });
+
+test("confirming a second TV does not release the first TV power switch", async t => {
+  t.after(cleanup);
+  const tv = (name, state = "on") => ({
+    entity_id: "media_player." + name, name, state, power_control: true,
+    television: {
+      power: { state, can_turn_on: true, can_turn_off: true },
+      remote: true, apps: [], music: false, muted: null, volume_step: false,
+    },
+  });
+  mockFetch(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([tv("A"), tv("B")]);
+    if (path.endsWith("/media_player.B/power")) return Response.json({ device: tv("B", "off"), confirmed: true });
+    return Response.json({ device: tv("A"), confirmed: false });
+  });
+  render(createElement(SmartHomePage));
+  const first = await screen.findByRole("switch", { name: "A · Zasilanie" });
+  const second = screen.getByRole("switch", { name: "B · Zasilanie" });
+  fireEvent.click(first);
+  await screen.findByText("Oczekiwanie na potwierdzenie zmiany stanu.");
+  fireEvent.click(second);
+  await waitFor(() => assert.equal(second.getAttribute("aria-checked"), "false"));
+  assert.equal(first.disabled, true);
+  assert.equal(second.disabled, false);
+  assert.ok(screen.getByText("Oczekiwanie na potwierdzenie zmiany stanu."));
+});

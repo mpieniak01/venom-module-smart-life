@@ -149,6 +149,7 @@ export function SmartTV({ language, deviceId, revision = 0 }: { revision?: numbe
         const updated = await request<Library>("/state?compact=true", "GET", undefined, signal);
         if (!signal.aborted) setLibrary(updated);
       }
+      if (!signal.aborted) setError(undefined);
     }
     void init().catch(() => {
       if (!signal.aborted) setError("error");

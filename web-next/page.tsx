@@ -152,7 +152,7 @@ export default function SmartHomePage() {
   const [refreshing, setRefreshing] = useState(false);
   const [issue, setIssue] = useState<ConnectionIssue>();
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  const [waitingTv, setWaitingTv] = useState<{ id: string; target: string; expires: number }>();
+  const [waitingTv, setWaitingTv] = useState<{ id: string; target: string; expires: number }[]>([]);
   const [feedback, setFeedback] = useState<"pending" | "action">();
   const refreshRequest = useRef<AbortController | null>(null);
   const submitting = useRef(new Set<string>());
@@ -333,17 +333,21 @@ export default function SmartHomePage() {
   }, [area, refresh]);
 
   useEffect(() => {
-    if (!waitingTv) return;
-    const power = devices?.find(item => item.entity_id === waitingTv.id)?.television?.power?.state;
-    if (issue || !power || power === waitingTv.target) {
-      setWaitingTv(undefined);
+    if (!waitingTv.length) return;
+    const remaining = waitingTv.filter(({ id, target }) => {
+      const power = devices?.find(item => item.entity_id === id)?.television?.power?.state;
+      return !issue && power && power !== target;
+    });
+    if (remaining.length !== waitingTv.length) {
+      setWaitingTv(remaining);
       return;
     }
     const poll = window.setInterval(() => void refresh(false, true), 2500);
+    const nextExpiry = Math.min(...remaining.map(item => item.expires));
     const deadline = window.setTimeout(() => {
-      setWaitingTv(undefined);
+      setWaitingTv(items => items.filter(item => item.expires > nextExpiry));
       setFeedback("action");
-    }, Math.max(0, waitingTv.expires - Date.now()));
+    }, Math.max(0, nextExpiry - Date.now()));
     return () => {
       window.clearInterval(poll);
       window.clearTimeout(deadline);
@@ -397,8 +401,11 @@ export default function SmartHomePage() {
         };
       }));
       if (command.endpoint === "power" && device.television) {
-        setWaitingTv(action.confirmed ? undefined : {
-          id: device.entity_id, target: command.data.state, expires: Date.now() + 15000,
+        const id = device.entity_id;
+        const request = { id, target: command.data.state, expires: Date.now() + 15000 };
+        setWaitingTv(items => {
+          const others = items.filter(item => item.id !== id);
+          return action.confirmed ? others : [...others, request];
         });
       } else if (!mute && !action.confirmed && !action.accepted && !reportInCard) {
         setFeedback("pending");
@@ -699,7 +706,7 @@ export default function SmartHomePage() {
           const showPower = device.power_control && powerSupported;
           const busy = pending.has(device.entity_id) || Boolean(ambilight && pending.has(ambilight.entity_id));
           const controlDisabled = Boolean(issue || busy);
-          const waiting = waitingTv?.id === device.entity_id;
+          const waiting = waitingTv.some(item => item.id === device.entity_id);
           const powerDisabled = waiting || controlDisabled || !powerAvailable || !powerActionAvailable;
           const powerLabel = device.name + " · " + (camera ? details.cameraStatus : details.power);
           const vacuumControls = mobilePilot ? device.vacuum_actions?.length || device.vacuum_mode?.options.length : vacuum;
