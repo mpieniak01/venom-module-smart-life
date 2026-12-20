@@ -3,6 +3,7 @@
 import { Activity, Droplet, Flame, Footprints, HeartPulse, Moon, Route } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
+import { PanelPlaceholder } from "./panel-placeholder";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/lib/theme";
 
@@ -132,7 +133,7 @@ function ActivityTable({ series, period, timezone, copy, language, label }: {
   );
 }
 
-function MetricCard({ metric, series, sessions, period, timezone, copy, language, loading, todayTotal, history }: {
+function MetricCard({ metric, series, sessions, period, timezone, copy, language, todayTotal, history }: {
   metric: ActivityMetric;
   series: ActivitySeries[];
   sessions: SleepSession[];
@@ -140,7 +141,6 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   timezone: string;
   copy: ActivityCopy;
   language: string;
-  loading: boolean;
   todayTotal?: ActivityTotal;
   history?: React.ReactNode;
 }) {
@@ -208,15 +208,14 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
                 )}
               </p>
             </>
-          ) : !loading && <p className="text-xs text-theme-secondary">{copy.noValue}</p>}
+          ) : <p className="text-xs text-theme-secondary">{copy.noValue}</p>}
         </div>
       </header>
       <div className="relative min-w-0" style={{ height: 184 }}>
-        {loading ? <div className="h-full rounded-xl bg-theme-overlay" aria-hidden /> :
-          hasChart ? <ActivityChart sleepBars={sleepBars} onDay={setPickedDay} metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
+        {hasChart ? <ActivityChart sleepBars={sleepBars} onDay={setPickedDay} metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
             : history ?? <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
       </div>
-      {!loading && hasChart && history}
+      {hasChart && history}
       {hasChart && <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-theme-secondary">
         <span>{pointLabel}</span>
         <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={copy.source}>
@@ -468,7 +467,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
 
   function card(metric: ActivityMetric) {
     return <MetricCard key={metric} metric={metric} series={seriesByMetric.get(metric) ?? []}
-      sessions={sessions} period={period} timezone={timezone} copy={copy} language={language} loading={!ready}
+      sessions={sessions} period={period} timezone={timezone} copy={copy} language={language}
       history={metric === "heart_rate" ? heartHistory : undefined}
       todayTotal={todayTotals?.[metric]} />;
   }
@@ -493,7 +492,6 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
             </select>
           </label>
         </div>
-        {!ready && <p className="text-sm text-theme-secondary" role="status">{copy.loading}</p>}
         {snapshot && <dl className="space-y-1 text-xs text-theme-secondary">
           <div className="flex flex-wrap gap-x-2">
             <dt>{copy.latest}</dt>
@@ -514,19 +512,6 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
         </dl>}
       </header>
       {data?.insights && source !== "archive" && <DailyInsights data={data.insights} language={language} timezone={timezone} />}
-      {data?.readers && <ReaderRegistry data={data} language={language} date={date} />}
-      {data?.phone_sync && snapshot && <PhoneReport report={data.phone_sync} language={language}
-        date={date} readAt={snapshot.readAt} />}
-      <details className="text-sm text-theme-secondary">
-        <summary className="w-fit cursor-pointer py-1 text-theme-primary">{copy.sourceHelp}</summary>
-        <p className="pt-1">{copy.sourceHelpText}</p>
-        {data?.last_imported_at && <p className="pt-1">
-          {copy.imported} · <time dateTime={data.last_imported_at}>
-            {date.format(new Date(data.last_imported_at))}
-          </time>
-        </p>}
-      </details>
-      {data && <SyncDiagnostics reports={data.sync_reports ?? []} language={language} timezone={timezone} />}
       {current?.error && <div className="glass-panel space-y-3 rounded-xl p-4 text-sm text-theme-primary" role="status">
         <p>{errorMessage}</p>
         <Button type="button" variant="outline" onClick={() => setAttempt(value => value + 1)}>{copy.retry}</Button>
@@ -535,7 +520,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
         {copy.empty}
       </p>}
       {ready && !hasData && previous && card("heart_rate")}
-      {(!ready || hasData) && <div className="grid gap-3 lg:grid-cols-2">{visibleMetrics.map(card)}</div>}
+      {!ready ? <PanelPlaceholder /> : hasData && <div data-smart-life-body className="grid gap-3 lg:grid-cols-2">{visibleMetrics.map(card)}</div>}
       {workouts.length > 0 && <section className="glass-panel rounded-2xl p-4 sm:p-5" aria-label={copy.workouts}>
         <h2 className="font-semibold text-theme-primary">{copy.workouts}</h2>
         <ul className="mt-2 max-h-64 divide-y divide-[var(--ui-border)] overflow-y-auto text-sm text-theme-secondary">
@@ -561,6 +546,24 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
           })}
         </ul>
       </section>}
+      <section className="glass-panel min-w-0 rounded-2xl p-4 sm:p-5" aria-label={copy.diagnostics}>
+        <h2 className="font-semibold text-theme-primary">{copy.diagnostics}</h2>
+        <div className="mt-2 divide-y divide-[var(--ui-border)] [&>*]:py-2 [&>*:last-child]:pb-0">
+          {data?.readers && <ReaderRegistry data={data} language={language} date={date} />}
+          {data?.phone_sync && snapshot && <PhoneReport report={data.phone_sync} language={language}
+            date={date} readAt={snapshot.readAt} />}
+          <details className="text-sm text-theme-secondary">
+            <summary className="w-fit cursor-pointer py-1 text-theme-primary">{copy.sourceHelp}</summary>
+            <p className="pt-1">{copy.sourceHelpText}</p>
+            {data?.last_imported_at && <p className="pt-1">
+              {copy.imported} · <time dateTime={data.last_imported_at}>
+                {date.format(new Date(data.last_imported_at))}
+              </time>
+            </p>}
+          </details>
+          {data && <SyncDiagnostics reports={data.sync_reports ?? []} language={language} timezone={timezone} />}
+        </div>
+      </section>
     </div>
   );
 }

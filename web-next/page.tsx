@@ -1,14 +1,13 @@
 "use client";
 
 import { CheckCircle2, ChevronDown, Fan, Lightbulb, Plug, RefreshCw, Tv, WifiOff } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useLanguage } from "@/lib/i18n";
 
 import { activityCopy, type ActivityPeriod, type ActivitySourceFilter } from "./activity-data";
-import { ActivityView } from "./activity-view";
 import { Automations, automationCopy } from "./automations";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
@@ -19,13 +18,18 @@ import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./devi
 import { HomeMapButton, supportsVacuumMap } from "./vacuum-map";
 import { DeviceInfo } from "./device-info";
 import { api, detailsCopy, type Device, type DeviceCommand, type PowerResult } from "./devices";
-import { History, type Period } from "./history";
+import type { Period } from "./history";
 
 import { Scenes } from "./scenes";
-import { SmartTV } from "./smart-tv";
 import { TelevisionDetails } from "./television";
 import { weatherCopy, type WeatherPeriod } from "./weather-data";
-import { WeatherView } from "./weather-view";
+
+import { PanelPlaceholder } from "./panel-placeholder";
+
+const ActivityView = lazy(() => import("./activity-view").then(module => ({ default: module.ActivityView })));
+const WeatherView = lazy(() => import("./weather-view").then(module => ({ default: module.WeatherView })));
+const SmartTV = lazy(() => import("./smart-tv/index").then(module => ({ default: module.SmartTV })));
+const History = lazy(() => import("./history").then(module => ({ default: module.History })));
 
 const homeTabs = ["devices", "history", "scenes", "automations"] as const;
 const areas = ["home", "activity", "weather", "smart-tv"] as const;
@@ -52,7 +56,6 @@ const messages = {
   pl: {
     homeHistory: "Historia domu", controls: "Sterowanie", refresh: "Odśwież", loading: "Sprawdzam połączenie z Home Assistantem…",
     pending: "Oczekiwanie na potwierdzenie zmiany stanu.",
-    accepted: "Home Assistant przyjął polecenie.",
     online: "Home Assistant · online",
     issues: {
       offline: "Home Assistant nie odpowiada. Jeśli są zatrzymane, uruchom Docker Desktop i kontener home-assistant. Potem odśwież.",
@@ -70,7 +73,6 @@ const messages = {
   en: {
     homeHistory: "Home history", controls: "Controls", refresh: "Refresh", loading: "Checking the connection to Home Assistant…",
     pending: "Waiting for state confirmation.",
-    accepted: "Home Assistant accepted the command.",
     online: "Home Assistant · online",
     issues: {
       offline: "Home Assistant is unreachable. Start Docker Desktop and the home-assistant container if they are stopped, then refresh.",
@@ -88,7 +90,6 @@ const messages = {
   de: {
     homeHistory: "Hausverlauf", controls: "Steuerung", refresh: "Aktualisieren", loading: "Verbindung zu Home Assistant wird geprüft…",
     pending: "Warte auf Bestätigung des Gerätestatus.",
-    accepted: "Home Assistant hat den Befehl angenommen.",
     online: "Home Assistant · online",
     issues: {
       offline: "Home Assistant ist nicht erreichbar. Starte Docker Desktop und den Container home-assistant, falls sie gestoppt sind, und aktualisiere die Ansicht.",
@@ -120,6 +121,7 @@ export default function SmartHomePage() {
   const [homeTab, setHomeTab] = useState<HomeTab>("devices");
   const [area, setArea] = useState<Area>("home");
   const [enabledAreas, setEnabledAreas] = useState<Record<PersonalArea, boolean>>({ activity: false, weather: false, "smart-tv": false });
+  const [navigationReady, setNavigationReady] = useState(false);
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const [activityPeriod, setActivityPeriod] = useState<ActivityPeriod>("7d");
   const [activitySource, setActivitySource] = useState<ActivitySourceFilter>("all");
@@ -149,10 +151,11 @@ export default function SmartHomePage() {
   const [devices, setDevices] = useState<Device[]>();
   const [refreshing, setRefreshing] = useState(false);
   const [issue, setIssue] = useState<ConnectionIssue>();
-  const [pending, setPending] = useState<string>();
-  const [feedback, setFeedback] = useState<"pending" | "action" | "accepted">();
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const [waitingTv, setWaitingTv] = useState<{ id: string; target: string; expires: number }>();
+  const [feedback, setFeedback] = useState<"pending" | "action">();
   const refreshRequest = useRef<AbortController | null>(null);
-  const submitting = useRef(false);
+  const submitting = useRef(new Set<string>());
   const queuedRefresh = useRef(false);
 
   useEffect(() => {
@@ -165,7 +168,7 @@ export default function SmartHomePage() {
       pending.add(item);
       try {
         const response = await fetch(api + "/" + item + "/capabilities", {
-          cache: "no-store", signal: controller.signal,
+          cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]),
         });
         if (!response.ok) return;
         const capability = await response.json() as { enabled?: boolean } | null;
@@ -186,7 +189,10 @@ export default function SmartHomePage() {
     }
 
     function checkPersonalAreas() {
-      for (const item of personalAreas) void checkCapability(item);
+      if (pending.size) return;
+      void Promise.all(personalAreas.map(checkCapability)).then(() => {
+        if (!controller.signal.aborted) setNavigationReady(true);
+      });
     }
     function retryVisible() {
       if (document.visibilityState === "visible") checkPersonalAreas();
@@ -227,9 +233,9 @@ export default function SmartHomePage() {
   }
 
   const refresh = useCallback(async function refresh(manual = false, live = false) {
-    if (submitting.current || refreshRequest.current) {
+    if (submitting.current.size || refreshRequest.current) {
       if (live) queuedRefresh.current = true;
-      if (manual && !submitting.current) setRefreshing(true);
+      if (manual && !submitting.current.size) setRefreshing(true);
       return;
     }
     queuedRefresh.current = false;
@@ -238,7 +244,9 @@ export default function SmartHomePage() {
     const controller = new AbortController();
     refreshRequest.current = controller;
     try {
-      const result = await fetch(`${api}/devices`, { cache: "no-store", signal: controller.signal });
+      const result = await fetch(`${api}/devices`, {
+        cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+      });
       if (!result.ok) {
         const connectionIssue = await readConnectionIssue(result);
         if (!controller.signal.aborted) setIssue(connectionIssue ?? "venom");
@@ -246,7 +254,7 @@ export default function SmartHomePage() {
       }
       const updated = await result.json() as Device[];
       if (controller.signal.aborted) return;
-      setDevices(updated);
+      setDevices(previous => JSON.stringify(previous) === JSON.stringify(updated) ? previous : updated);
       setIssue(undefined);
     } catch {
       if (!controller.signal.aborted) setIssue("venom");
@@ -324,11 +332,34 @@ export default function SmartHomePage() {
     };
   }, [area, refresh]);
 
+  useEffect(() => {
+    if (!waitingTv) return;
+    const power = devices?.find(item => item.entity_id === waitingTv.id)?.television?.power?.state;
+    if (issue || !power || power === waitingTv.target) {
+      setWaitingTv(undefined);
+      return;
+    }
+    const poll = window.setInterval(() => void refresh(false, true), 2500);
+    const deadline = window.setTimeout(() => {
+      setWaitingTv(undefined);
+      setFeedback("action");
+    }, Math.max(0, waitingTv.expires - Date.now()));
+    return () => {
+      window.clearInterval(poll);
+      window.clearTimeout(deadline);
+    };
+  }, [waitingTv, issue, devices, refresh]);
+
   async function submit(device: Device, command: DeviceCommand): Promise<boolean | undefined> {
     if (issue) return false;
-    if (submitting.current) return undefined;
-    submitting.current = true;
-    if (refreshRequest.current) {
+    if (submitting.current.has(device.entity_id)) return undefined;
+    const keyPress = command.endpoint === "television"
+      && ["volume_up", "volume_down", "remote"].includes(command.data.action);
+    if (!keyPress) {
+      submitting.current.add(device.entity_id);
+      setPending(new Set(submitting.current));
+    }
+    if (!keyPress && refreshRequest.current) {
       // A read started before the command must not overwrite its result.
       refreshRequest.current.abort();
       refreshRequest.current = null;
@@ -336,13 +367,14 @@ export default function SmartHomePage() {
     }
     const reportInCard = command.endpoint === "television"
       && (command.data.action === "app" || command.data.action === "youtube_link");
-    setPending(device.entity_id);
-    setFeedback(undefined);
+    const mute = command.endpoint === "television" && command.data.action === "mute";
+    if (feedback) setFeedback(undefined);
     try {
       const result = await fetch(`${api}/devices/${encodeURIComponent(device.entity_id)}/${command.endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(command.data),
+        signal: AbortSignal.timeout(command.endpoint === "television" ? 40000 : 20000),
       });
       if (!result.ok) {
         const connectionIssue = await readConnectionIssue(result);
@@ -351,6 +383,10 @@ export default function SmartHomePage() {
         return false;
       }
       const action: PowerResult = await result.json();
+      // Step and navigation responses contain the snapshot from before the command.
+      if (keyPress) {
+        return action.confirmed || action.accepted;
+      }
       setDevices(items => items?.map(item => {
         if (item.entity_id === device.entity_id) return action.device;
         if (!item.light?.member_brightness || !(device.entity_id in item.light.member_brightness)) return item;
@@ -360,15 +396,23 @@ export default function SmartHomePage() {
           light: { ...item.light, member_brightness: { ...item.light.member_brightness, [device.entity_id]: level } },
         };
       }));
-      if (!action.confirmed && !reportInCard) setFeedback(action.accepted ? "accepted" : "pending");
+      if (command.endpoint === "power" && device.television) {
+        setWaitingTv(action.confirmed ? undefined : {
+          id: device.entity_id, target: command.data.state, expires: Date.now() + 15000,
+        });
+      } else if (!mute && !action.confirmed && !action.accepted && !reportInCard) {
+        setFeedback("pending");
+      }
       return action.confirmed || action.accepted;
     } catch {
       setIssue("venom");
       return false;
     } finally {
-      submitting.current = false;
-      setPending(undefined);
-      if (queuedRefresh.current && document.visibilityState === "visible") void refresh();
+      if (!keyPress) {
+        submitting.current.delete(device.entity_id);
+        setPending(new Set(submitting.current));
+        if (queuedRefresh.current && document.visibilityState === "visible") void refresh();
+      }
     }
   }
 
@@ -406,6 +450,15 @@ export default function SmartHomePage() {
   return (
     <section ref={detectPresentation} aria-labelledby="smart-home-heading" className="space-y-3 sm:space-y-6 sm:p-8">
       <style>{`
+        [data-smart-life-loading] {
+          animation: smart-life-reveal 120ms 160ms backwards;
+        }
+        @keyframes smart-life-reveal { from { opacity: 0; } to { opacity: 1; } }
+        @media (prefers-reduced-motion: no-preference) {
+          [data-smart-life-body], [data-smart-home-device-grid] {
+            animation: smart-life-reveal 140ms ease-out;
+          }
+        }
         [data-smart-home-range-track] {
           inset-inline: 0;
         }
@@ -422,9 +475,7 @@ export default function SmartHomePage() {
           border-color: var(--ui-border-strong);
         }
         @media (max-width: 800px) {
-          [data-module-presentation="embedded"] [data-smart-life-header]:not([data-active-tab="history"]):not([data-active-tab="weather"]),
-          [data-module-presentation="embedded"] [data-smart-home-status="online"]:not(:has([data-smart-home-feedback])),
-          [data-module-presentation="embedded"] [data-smart-home-status="online"] [data-smart-home-status-summary] {
+          [data-module-presentation="embedded"] [data-smart-life-header]:not([data-active-tab="history"]):not([data-active-tab="weather"]) {
             display: none;
           }
           [data-module-presentation="embedded"] [data-smart-life-header][data-active-tab="history"],
@@ -459,15 +510,6 @@ export default function SmartHomePage() {
           }
         }
         @media (width >= 64rem) {
-          [data-smart-home-status] {
-            display: flex;
-            align-items: flex-start;
-            gap: 0.75rem;
-            min-block-size: 2lh;
-          }
-          [data-smart-home-status] > p {
-            margin-block: 0;
-          }
           [data-smart-home-device-grid] {
             align-items: start;
             gap: 1rem;
@@ -519,12 +561,13 @@ export default function SmartHomePage() {
       <header data-smart-life-header data-active-tab={tab} className="flex items-center justify-between gap-2 sm:gap-4">
         <h1 id="smart-home-heading" className="text-2xl font-semibold text-theme-primary sm:text-3xl">Smart Life</h1>
         <Button type="button" variant="outline" aria-label={copy.refresh} className="h-11" onClick={refreshPanel}
-          disabled={area === "home" && (refreshing || Boolean(pending))}>
+          disabled={area === "home" && (refreshing || pending.size > 0)}>
           <RefreshCw className={area === "home" && refreshing ? "size-4 animate-spin" : "size-4"} aria-hidden />
           <span className="hidden lg:block">{copy.refresh}</span>
         </Button>
       </header>
-      {showAreaTabs && <div role="tablist" aria-label="Smart Life"
+      {!navigationReady && <div aria-hidden className="h-11" />}
+      {navigationReady && showAreaTabs && <div role="tablist" aria-label="Smart Life"
         className="flex min-w-0 items-center gap-1 overflow-x-auto">
         {visibleAreas.map((item, index) => (
           <Button key={item} type="button" role="tab" id={"smart-life-tab-" + item}
@@ -551,58 +594,77 @@ export default function SmartHomePage() {
       </div>}
       {enabledAreas.activity && <section role="tabpanel" id="smart-life-panel-activity"
         aria-labelledby="smart-life-tab-activity" hidden={area !== "activity"}>
-        {area === "activity" && <ActivityView language={language} period={activityPeriod}
-          setPeriod={setActivityPeriod} source={activitySource} setSource={setActivitySource}
-          revision={activityRevision} />}
+        {area === "activity" && <Suspense fallback={<PanelPlaceholder />}>
+          <ActivityView language={language} period={activityPeriod}
+            setPeriod={setActivityPeriod} source={activitySource} setSource={setActivitySource}
+            revision={activityRevision} />
+        </Suspense>}
       </section>}
       {enabledAreas.weather && <section role="tabpanel" id="smart-life-panel-weather"
         aria-labelledby="smart-life-tab-weather" hidden={area !== "weather"}>
-        {area === "weather" && <WeatherView language={language} period={weatherPeriod} day={weatherDay}
-          setPeriod={setWeatherPeriod} setDay={setWeatherDay} revision={weatherRevision} />}
+        {area === "weather" && <Suspense fallback={<PanelPlaceholder />}>
+          <WeatherView language={language} period={weatherPeriod} day={weatherDay}
+            setPeriod={setWeatherPeriod} setDay={setWeatherDay} revision={weatherRevision} />
+        </Suspense>}
       </section>}
       {enabledAreas["smart-tv"] && <section role="tabpanel" id="smart-life-panel-smart-tv"
         aria-labelledby="smart-life-tab-smart-tv" hidden={area !== "smart-tv"}>
-        {area === "smart-tv" && <SmartTV key={tvRevision} language={language}
-          deviceId={allDevices.find(device => device.television)?.entity_id ?? ""} />}
+        {area === "smart-tv" && <Suspense fallback={<PanelPlaceholder />}>
+          <SmartTV revision={tvRevision} language={language}
+            deviceId={allDevices.find(device => device.television)?.entity_id ?? ""} />
+        </Suspense>}
       </section>}
       <section id="smart-life-panel-home" role={showAreaTabs ? "tabpanel" : undefined}
         aria-labelledby={showAreaTabs ? "smart-life-tab-home" : undefined}
         className="space-y-3 sm:space-y-4" hidden={area !== "home"}>
-        {area === "home" && <div data-smart-home-status={issue ? "issue" : devices ? "online" : "loading"}
-          role="status" className="space-y-2 text-sm text-theme-secondary">
-          <p data-smart-home-status-summary className="flex items-start gap-2">
-            {issue ? <WifiOff className="mt-0.5 size-4 shrink-0" aria-hidden /> :
-              devices ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-500" aria-hidden /> : null}
-            {issue ? copy.issues[issue] : devices ? copy.online : copy.loading}
-          </p>
-          {issue && tab !== "history" && <Button data-smart-home-retry type="button" variant="outline" className="hidden h-11"
-            disabled={refreshing || Boolean(pending)} onClick={refreshPanel}>{copy.refresh}</Button>}
-          {!issue && feedback && <p data-smart-home-feedback>{copy[feedback]}</p>}
-        </div>}
-        <div ref={tabListRef} role="tablist" aria-label="Smart Home"
-          className="relative flex min-w-0 gap-1 overflow-x-auto border-b border-theme p-1 pb-2 sm:gap-2">
-          {homeTabs.map((item, index) => (
-            <Button key={item} type="button" role="tab" id={"smart-home-tab-" + item}
-              aria-selected={homeTab === item} aria-controls={"smart-home-panel-" + item}
-              tabIndex={homeTab === item ? 0 : -1} variant={homeTab === item ? "secondary" : "ghost"}
-              className="h-11 shrink-0 px-2 sm:px-4"
-              ref={element => { tabsRef.current[item] = element; }} onClick={() => selectTab(item)}
-              onKeyDown={event => {
-                const next = event.key === "Home" ? 0 : event.key === "End" ? homeTabs.length - 1 :
-                  event.key === "ArrowLeft" ? (index + homeTabs.length - 1) % homeTabs.length :
-                  event.key === "ArrowRight" ? (index + 1) % homeTabs.length : undefined;
-                if (next === undefined) return;
-                event.preventDefault();
-                selectTab(homeTabs[next], true);
-              }}>{item === "history" ? copy.homeHistory : item === "scenes" ? details.scenes.tab : item === "automations" ? automationCopy(language).tab : details.devices}
-            </Button>
-          ))}
+        <div className="flex min-w-0 items-center gap-2 border-b border-theme pb-1">
+          <div ref={tabListRef} role="tablist" aria-label="Smart Home"
+            className="relative flex min-w-0 flex-1 gap-1 overflow-x-auto p-1 sm:gap-2">
+            {homeTabs.map((item, index) => (
+              <Button key={item} type="button" role="tab" id={"smart-home-tab-" + item}
+                aria-selected={homeTab === item} aria-controls={"smart-home-panel-" + item}
+                tabIndex={homeTab === item ? 0 : -1} variant={homeTab === item ? "secondary" : "ghost"}
+                className="h-11 shrink-0 px-2 sm:px-4"
+                ref={element => { tabsRef.current[item] = element; }} onClick={() => selectTab(item)}
+                onKeyDown={event => {
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? homeTabs.length - 1 :
+                    event.key === "ArrowLeft" ? (index + homeTabs.length - 1) % homeTabs.length :
+                    event.key === "ArrowRight" ? (index + 1) % homeTabs.length : undefined;
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  selectTab(homeTabs[next], true);
+                }}>{item === "history" ? copy.homeHistory : item === "scenes" ? details.scenes.tab : item === "automations" ? automationCopy(language).tab : details.devices}
+              </Button>
+            ))}
+          </div>
+          {area === "home" && !issue && (
+            <div data-smart-home-status={devices ? "online" : "loading"} role="status"
+              title={devices ? copy.online : copy.loading}
+              className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-xs text-theme-secondary">
+              {devices ? <CheckCircle2 className="size-4 text-emerald-500" aria-hidden /> :
+                <RefreshCw className="size-4 motion-safe:animate-spin" aria-hidden />}
+              <span className={devices ? "sr-only lg:not-sr-only" : "sr-only"}>{devices ? copy.online : copy.loading}</span>
+            </div>
+          )}
         </div>
+        {area === "home" && issue && (
+          <div data-smart-home-status="issue" role="status" className="flex items-center gap-2 text-sm text-theme-secondary">
+            <WifiOff className="size-4 shrink-0" aria-hidden />
+            <span>{copy.issues[issue]}</span>
+            {tab !== "history" && <Button data-smart-home-retry type="button" variant="outline" className="hidden h-11"
+              disabled={refreshing || pending.size > 0} onClick={refreshPanel}>{copy.refresh}</Button>}
+          </div>
+        )}
+        {area === "home" && !issue && feedback && (
+          <p role="status" data-smart-home-feedback className="text-sm text-theme-secondary">{copy[feedback]}</p>
+        )}
       <section role="tabpanel" id="smart-home-panel-history" aria-labelledby="smart-home-tab-history"
         hidden={tab !== "history"}>
-        {tab === "history" && <History devices={devices} deviceId={historyDevice}
-          setDeviceId={setHistoryDevice} period={period} setPeriod={setPeriod} revision={historyRevision}
-          copy={details} language={language} states={copy.states} offline={Boolean(issue)} />}
+        {tab === "history" && <Suspense fallback={<PanelPlaceholder />}>
+          <History devices={devices} deviceId={historyDevice}
+            setDeviceId={setHistoryDevice} period={period} setPeriod={setPeriod} revision={historyRevision}
+            copy={details} language={language} states={copy.states} offline={Boolean(issue)} />
+        </Suspense>}
       </section>
       <section role="tabpanel" id="smart-home-panel-scenes" aria-labelledby="smart-home-tab-scenes"
         hidden={tab !== "scenes"}>
@@ -614,6 +676,7 @@ export default function SmartHomePage() {
       </section>
       <section role="tabpanel" id="smart-home-panel-devices" aria-labelledby="smart-home-tab-devices"
         className="space-y-3 sm:space-y-4" hidden={tab !== "devices"}>
+      {!devices && !issue ? <PanelPlaceholder /> : <>
       {showUsb && <a href="#smart-life-camera-inventory" className="inline-block text-sm text-theme-secondary underline underline-offset-4">
         {cameraInventoryTitle(language)}
       </a>}
@@ -634,8 +697,10 @@ export default function SmartHomePage() {
           const powerSupported = !device.television || Boolean(tvPower?.can_turn_on || tvPower?.can_turn_off);
           const powerActionAvailable = !device.television || (powerOn ? tvPower?.can_turn_off : tvPower?.can_turn_on);
           const showPower = device.power_control && powerSupported;
-          const controlDisabled = Boolean(issue || pending);
-          const powerDisabled = controlDisabled || !powerAvailable || !powerActionAvailable;
+          const busy = pending.has(device.entity_id) || Boolean(ambilight && pending.has(ambilight.entity_id));
+          const controlDisabled = Boolean(issue || busy);
+          const waiting = waitingTv?.id === device.entity_id;
+          const powerDisabled = waiting || controlDisabled || !powerAvailable || !powerActionAvailable;
           const powerLabel = device.name + " · " + (camera ? details.cameraStatus : details.power);
           const vacuumControls = mobilePilot ? device.vacuum_actions?.length || device.vacuum_mode?.options.length : vacuum;
           const hasExtraControls = Boolean(
@@ -647,7 +712,7 @@ export default function SmartHomePage() {
           const nameId = "smart-home-name-" + device.entity_id;
           const stateId = "smart-home-state-" + device.entity_id;
           const mobileStateLabel = powerAvailable ? copy.states[powerOn ? "on" : "off"] : state;
-          const active = !issue && (powerState ?? device.state) === "on";
+          const active = !issue && powerOn;
           const setPower = (on: boolean) => void submit(device, { endpoint: "power", data: { state: on ? "on" : "off" } });
           const cardControl = {
             "data-smart-home-device-card": "",
@@ -740,6 +805,7 @@ export default function SmartHomePage() {
                     <div data-smart-home-device-heading className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                       {deviceInfo}
                       <div data-smart-home-device-actions className="flex items-center gap-2">
+                        {waiting && <span role="status" className="text-xs text-theme-secondary">{copy.pending}</span>}
                         {showPower && (
                           <Switch checked={!issue && powerOn} aria-label={powerLabel} disabled={powerDisabled}
                             style={!issue && powerAvailable && powerActionAvailable ? { opacity: 1 } : undefined}
@@ -762,11 +828,11 @@ export default function SmartHomePage() {
                       `mt-2 space-y-3 sm:mt-3 ${expanded ? "" : "hidden lg:block"}`}>
                     {device.light && device.power_control && (
                       <LightDetails key={issue ?? device.state} light={device.light} name={device.name} devices={allDevices} copy={details}
-                        disabled={Boolean(issue) || device.state !== "on"} busy={Boolean(pending)}
+                        disabled={Boolean(issue) || device.state !== "on"} busy={busy}
                         submit={command => submit(device, command)} />
                     )}
                     {device.television && (
-                      <TelevisionDetails television={device.television} offline={Boolean(issue)} busy={Boolean(pending)}
+                      <TelevisionDetails television={device.television} offline={Boolean(issue || (tvPower && !powerOn))} busy={busy || waiting}
                         copy={details}
                         submit={command => submit(device, command)} />
                     )}
@@ -799,7 +865,7 @@ export default function SmartHomePage() {
                         {ambilight.light && ambilight.power_control && (
                           <LightDetails key={issue ?? ambilight.state} light={ambilight.light}
                             name={ambilight.name} devices={allDevices} copy={details}
-                            disabled={Boolean(issue) || ambilight.state !== "on"} busy={Boolean(pending)}
+                            disabled={Boolean(issue) || ambilight.state !== "on"} busy={busy}
                             submit={command => submit(ambilight, command)} />
                         )}
                       </div>
@@ -816,6 +882,7 @@ export default function SmartHomePage() {
         {showUsb && !monitoring && <UsbCameras language={language} pc={pcCameras} />}
       </div>
       {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} />}
+      </>}
       </section>
       </section>
     </section>

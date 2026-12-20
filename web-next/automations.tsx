@@ -3,6 +3,7 @@
 import { Fan } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import { PanelPlaceholder } from "./panel-placeholder";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 
@@ -736,7 +737,8 @@ export function Automations({ language }: { language: string }) {
     </li>;
   }
 
-  return <div className="space-y-3 pt-3">
+  if ((!rules || !capabilities) && !error) return <PanelPlaceholder />;
+  return <div data-smart-life-body className="space-y-3 pt-3">
     <div className="flex flex-wrap gap-2">
       <Button type="button" disabled={pending || !capabilities || !rules}
         onClick={() => openEditor({})}>{copy.add}</Button>
@@ -745,7 +747,6 @@ export function Automations({ language }: { language: string }) {
       }}>{copy.refresh}</Button>
     </div>
     {error && <p role="alert">{copy[error]}</p>}
-    {!rules && !error && <p role="status">{copy.loading}</p>}
     {editor && !editor.purifier && renderEditor()}
     {rules && purifiers.map(device => {
       const deviceRules = purifierRules.filter(rule => rule.trigger.device_id === device.id);

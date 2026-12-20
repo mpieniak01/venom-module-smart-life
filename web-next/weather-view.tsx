@@ -4,6 +4,7 @@ import type { Chart } from "chart.js";
 import { ChevronDown, Cloud, Moon, Wind } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { PanelPlaceholder } from "./panel-placeholder";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/lib/theme";
 
@@ -338,7 +339,10 @@ export function WeatherView({ language, period, day, setPeriod, setDay, revision
     current.length ? copy.stale : copy.unavailable : status === "partial" ? copy.partial : undefined;
   const location = latest?.location.name ?? "Bemowo";
 
-  return <div className="space-y-5" aria-busy={loading} style={{ container: "smart-weather / inline-size" }}>
+  const initial = loading && !latest;
+  return <>
+    {initial && <PanelPlaceholder />}
+    <div hidden={initial} data-smart-life-body className="space-y-5" aria-busy={loading} style={{ container: "smart-weather / inline-size" }}>
     <style>{`
       @container smart-weather (min-width: 48rem) {
         .outdoor-overview { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; align-items: start; }
@@ -440,5 +444,5 @@ export function WeatherView({ language, period, day, setPeriod, setDay, revision
           copy={copy} language={language} timezone={timezone} initiallyOpen={!hasChart} />
       </div>}
     </section>}
-  </div>;
+  </div></>;
 }

@@ -30,22 +30,32 @@ export function TelevisionDetails({ television, offline, busy, copy: details, su
   submit: (command: DeviceCommand) => Promise<boolean | undefined>;
 }) {
   const copy = details.television;
-  const disabled = offline || busy;
+  const [pressing, setPressing] = useState(false);
+  const disabled = offline || busy || pressing;
   const muted = television.muted;
   const [selectedApp, setSelectedApp] = useState("");
-  const [launchStatus, setLaunchStatus] = useState<"launching" | "launched" | "launchFailed">();
+  const [launchStatus, setLaunchStatus] = useState<"launching" | "launchFailed">();
   const app = television.apps.includes(selectedApp) ? selectedApp : "";
   const launching = launchStatus === "launching";
 
+  async function press(command: DeviceCommand) {
+    setPressing(true);
+    try {
+      return await submit(command);
+    } finally {
+      setPressing(false);
+    }
+  }
+
   function changeVolume(data: Extract<DeviceCommand, { endpoint: "television" }>["data"]) {
-    if (!disabled) void submit({ endpoint: "television", data });
+    if (!disabled) void press({ endpoint: "television", data });
   }
 
   async function launch(option: string) {
     if (!option || disabled || launching) return;
     setLaunchStatus("launching");
     const accepted = await submit({ endpoint: "television", data: { action: "app", option } });
-    setLaunchStatus(accepted ? "launched" : "launchFailed");
+    setLaunchStatus(accepted ? undefined : "launchFailed");
   }
   return (
     <div className="space-y-3">
@@ -73,7 +83,7 @@ export function TelevisionDetails({ television, offline, busy, copy: details, su
         )}
       </div>}
       {television.remote != null && (
-        <TelevisionRemote copy={details.remote} offline={offline || !television.remote} busy={busy} submit={submit} />
+        <TelevisionRemote copy={details.remote} offline={offline || !television.remote} busy={busy || pressing} submit={press} />
       )}
       {television.apps.length > 0 && (
         <div className="space-y-2">
@@ -111,7 +121,7 @@ export function TelevisionDetails({ television, offline, busy, copy: details, su
               </Button>
             </form>
           )}
-          <p role="status" className="text-sm text-theme-secondary empty:sr-only">
+          <p role="status" className={launching ? "sr-only" : "text-sm text-theme-secondary empty:sr-only"}>
             {launchStatus && copy[launchStatus]}
           </p>
         </div>
@@ -135,7 +145,7 @@ function YouTubeLink({ copy, disabled, submit }: {
   submit: (command: DeviceCommand) => Promise<boolean | undefined>;
 }) {
   const [url, setUrl] = useState("");
-  const [status, setStatus] = useState<"sending" | "sent" | "failed">();
+  const [status, setStatus] = useState<"sending" | "failed">();
   const busy = disabled || status === "sending";
 
   return (
@@ -148,7 +158,7 @@ function YouTubeLink({ copy, disabled, submit }: {
         const accepted = await submit({
           endpoint: "television", data: { action: "youtube_link", url: url.trim() },
         });
-        setStatus(accepted ? "sent" : "failed");
+        setStatus(accepted ? undefined : "failed");
       }}>
         <label className="block space-y-1 text-sm text-theme-secondary">
           <span>{copy.label}</span>
@@ -165,7 +175,7 @@ function YouTubeLink({ copy, disabled, submit }: {
           className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-60">
           {copy.play}
         </Button>
-        <p role="status" className="text-sm text-theme-secondary empty:sr-only">{status && copy[status]}</p>
+        <p role="status" className={status === "sending" ? "sr-only" : "text-sm text-theme-secondary empty:sr-only"}>{status && copy[status]}</p>
       </form>
     </details>
   );

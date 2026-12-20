@@ -324,3 +324,19 @@ test("optional cast rating only submits the selected actor", async t => {
   assert.deepEqual(changes, [["PATCH", "titles/tv-42/role", { actor: "B", rating: 9 }]]);
   assert.equal(title.rating, 7);
 });
+
+test("cached titles are visible before the initial background sync completes", async t => {
+  t.after(cleanup);
+  const sync = Promise.withResolvers();
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (path.endsWith("/sync")) return sync.promise;
+    if (path.endsWith("/state?compact=true")) return Response.json({ ...library(), stale: ++reads === 1 });
+    return Response.json({});
+  });
+  render(createElement(SmartTV, { language: "pl", deviceId: "" }));
+  await screen.findByText("Devs");
+  assert.equal(reads, 1);
+  sync.resolve(Response.json({}));
+  await waitFor(() => assert.equal(reads, 2));
+});

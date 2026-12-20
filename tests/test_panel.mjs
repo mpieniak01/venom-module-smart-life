@@ -175,7 +175,9 @@ test("shows Home Assistant availability and refreshes controls after recovery", 
   );
 
   render(createElement(SmartHomePage));
-  await screen.findByText("Home Assistant · online");
+  const online = await screen.findByText("Home Assistant · online");
+  assert.equal(online.closest("[data-smart-home-status]").parentElement,
+    screen.getByRole("tablist", { name: "Smart Home" }).parentElement);
   assert.equal(screen.getByRole("switch", { name: "Lampka · Zasilanie" }).disabled, false);
 
   connected = false;
@@ -567,7 +569,8 @@ test("keeps direct scene activation separate from the effects disclosure", async
   assert.deepEqual(actions, []);
 
   fireEvent.click(eveningAction);
-  await within(evening).findByText("Home Assistant przyjął polecenie sceny.");
+  await waitFor(() => assert.equal(eveningAction.disabled, false));
+  assert.equal(within(evening).queryByText("Home Assistant przyjął polecenie sceny."), null);
   assert.deepEqual(actions, [["/api/v1/smart-home/scenes/evening/activate", "POST"]]);
   assert.equal(disclosure.getAttribute("aria-expanded"), "false");
 
@@ -651,14 +654,14 @@ test("renders camera detections and does not print encoded event states as senso
 });
 
 
-test("TV sends only its supported controls and shows Home Assistant acceptance", async (t) => {
+test("TV keeps volume feedback local and leaves other devices available", async (t) => {
   t.after(cleanup);
   const television = { volume_step: true, muted: false, apps: ["Netflix", "YouTube"], music: true, remote: true };
   const tv = { entity_id: "media_player.philips", name: "Philips", state: "on", power_control: false, television };
   const commands = [];
   const firstVolume = Promise.withResolvers();
   mockFetch(t, async (path, options) => {
-    if (path.endsWith("/devices")) return Response.json([tv]);
+    if (path.endsWith("/devices")) return Response.json([tv, { entity_id: "switch.test", name: "Lampka", power_control: true, state: "off" }]);
     assert.match(path, /media_player\.philips\/television$/);
     const command = JSON.parse(options.body);
     commands.push(command);
@@ -671,16 +674,19 @@ test("TV sends only its supported controls and shows Home Assistant acceptance",
 
   render(createElement(SmartHomePage));
   const volumeUp = await screen.findByRole("button", { name: "Głośniej" });
+  const lamp = screen.getByRole("switch", { name: "Lampka · Zasilanie" });
   volumeUp.focus();
   fireEvent.click(volumeUp);
   assert.equal(volumeUp.getAttribute("aria-disabled"), "true");
   assert.equal(volumeUp.disabled, false);
+  assert.equal(lamp.disabled, false);
+  assert.equal(screen.getByRole("button", { name: "Odśwież" }).disabled, false);
   assert.equal(document.activeElement, volumeUp);
   fireEvent.click(volumeUp);
   assert.deepEqual(commands, [{ action: "volume_up" }]);
   firstVolume.resolve();
-  await screen.findByText("Home Assistant przyjął polecenie.");
-  assert.equal(volumeUp.getAttribute("aria-disabled"), "false");
+  await waitFor(() => assert.equal(volumeUp.getAttribute("aria-disabled"), "false"));
+  assert.equal(document.querySelector("[data-smart-home-feedback]"), null);
   assert.equal(document.activeElement, volumeUp);
   const apps = screen.getByRole("group", { name: "Aplikacja TV" });
   const pad = screen.getByRole("group", { name: "Pilot TV" });
@@ -832,7 +838,8 @@ test("one-off YouTube links use a separate action and leave the music shortcut i
   const url = "https://youtu.be/qJi_J_xg-Ro";
   fireEvent.change(linkField, { target: { value: url } });
   fireEvent.click(screen.getByRole("button", { name: "Odtwórz", exact: true }));
-  await screen.findByText("Home Assistant przyjął link.");
+  await waitFor(() => assert.equal(linkField.readOnly, false));
+  assert.equal(screen.queryByText("Home Assistant przyjął link."), null);
   assert.equal(linkField.value, url);
   fireEvent.click(screen.getByRole("button", { name: "Włącz muzykę z YouTube" }));
   await waitFor(() => assert.deepEqual(commands, [
@@ -867,8 +874,8 @@ test("a new TV app launch clears old feedback and locks the remote until the lau
   fireEvent.click(ok);
   assert.deepEqual(commands, [{ action: "remote", key: "ok" }, { action: "app", option: "Netflix" }]);
   appLaunch.resolve();
-  await screen.findByText("Home Assistant przyjął polecenie.");
-  assert.equal(ok.disabled, false);
+  await waitFor(() => assert.equal(ok.disabled, false));
+  assert.equal(screen.queryByText("Home Assistant przyjął polecenie."), null);
 });
 
 function activityResponse(period, value) {
@@ -919,9 +926,11 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.equal(activityTab.getAttribute("aria-selected"), "true");
   await waitFor(() => assert.equal(requests.length, 1));
   assert.equal(requests[0].period, "7d");
+  assert.ok(document.querySelector("#smart-life-panel-activity [data-smart-life-loading]"));
+  assert.equal(screen.queryByRole("region", { name: "Kroki" }), null);
 
   fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "30d" } });
-  const steps = within(screen.getByRole("region", { name: "Kroki" }));
+  const steps = within(await screen.findByRole("region", { name: "Kroki" }));
   assert.ok(await steps.findByText("271 / 271"));
   assert.ok(steps.getByRole("img", { name: "Kroki" }));
   assert.ok(steps.getByText("Próbka Androida"));
@@ -946,7 +955,10 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(workouts.getByText("Mi Fitness · przez Health Connect"));
   const heart = within(screen.getByRole("region", { name: "Tętno" }));
   assert.ok(heart.getByText("Mi Fitness · przez Health Connect"));
-  assert.ok(screen.getByText("Skąd są dane?"));
+  const diagnostics = screen.getByRole("region", { name: "Import i diagnostyka" });
+  assert.ok(within(diagnostics).getByText("Skąd są dane?"));
+  assert.equal(diagnostics.parentElement.lastElementChild, diagnostics);
+  assert.ok(diagnostics.classList.contains("glass-panel"));
   assert.ok(workouts.getByText(/1,4 km · 73 kcal/));
 
   const stress = within(await screen.findByRole("region", { name: "Stres" }));
@@ -954,8 +966,9 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.equal(screen.queryByText("Dodatkowe pomiary"), null);
   fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
   await waitFor(() => assert.equal(requests.at(-1).period, "24h"));
-  assert.ok(await steps.findByText("271"));
-  assert.equal(steps.queryByText("271 / 271"), null);
+  const hourly = within(await screen.findByRole("region", { name: "Kroki" }));
+  assert.ok(await hourly.findByText("271"));
+  assert.equal(hourly.queryByText("271 / 271"), null);
   assert.equal(Boolean(screen.queryByRole("region", { name: "Dystans" })), false);
 });
 
@@ -981,7 +994,7 @@ test("shows today's Health Connect total above the hourly chart for both live fi
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
   fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
-  const steps = within(screen.getByRole("region", { name: "Kroki" }));
+  const steps = within(await screen.findByRole("region", { name: "Kroki" }));
   const total = new Intl.NumberFormat("pl").format(1295);
   assert.ok(await steps.findByText(total));
   assert.ok(steps.getByText(/^Dzisiaj · Health Connect/));
@@ -1633,11 +1646,13 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   const presets = await controls.findByRole("combobox", { name: "Zapisana pozycja" });
   fireEvent.change(presets, { target: { value: "2" } });
   fireEvent.click(controls.getByRole("button", { name: "Ustaw" }));
-  await controls.findByText("Home Assistant przyjął polecenie.");
+  await waitFor(() => assert.equal(presets.disabled, false));
+  assert.equal(controls.queryByText("Home Assistant przyjął polecenie."), null);
   fireEvent.change(controls.getByRole("combobox", { name: "Tryb patrolu" }), {
     target: { value: "Fixed Point Cruise" },
   });
-  await controls.findByText("Home Assistant potwierdził ustawienie.");
+  await waitFor(() => assert.equal(controls.getByRole("combobox", { name: "Tryb patrolu" }).value, "Fixed Point Cruise"));
+  assert.equal(controls.queryByText("Home Assistant potwierdził ustawienie."), null);
   const patrol = controls.getByRole("switch", { name: "Patrol" });
   fireEvent.click(patrol);
   await waitFor(() => assert.equal(patrol.checked, true));
@@ -1869,4 +1884,33 @@ test("splits a completed sleep at a one-minute awakening without adding the part
   assert.deepEqual(bars.sessions, [[200], [176]]);
   assert.equal(bars.points[0].value, 376);
   assert.deepEqual(dailySleepBars(series, [{ ...complete, stages: [] }]).sessions, []);
+});
+
+test("TV power reconciles delayed standby and disables the pad when unreachable", async t => {
+  t.after(cleanup);
+  let state = "on";
+  const tv = () => ({
+    entity_id: "media_player.tv", name: "Philips", state, power_control: true,
+    television: {
+      power: { state: state === "unavailable" ? null : state, can_turn_on: true, can_turn_off: true },
+      remote: true, apps: [], music: false, muted: null, volume_step: false,
+    },
+  });
+  mockFetch(t, async path => path.endsWith("/devices")
+    ? Response.json([tv()]) : Response.json({ device: tv(), confirmed: false }));
+  render(createElement(SmartHomePage));
+  const toggle = await screen.findByRole("switch", { name: "Philips · Zasilanie" });
+  fireEvent.click(toggle);
+  const pending = await screen.findByText("Oczekiwanie na potwierdzenie zmiany stanu.");
+  assert.equal(toggle.disabled, true);
+  state = "off";
+  fireEvent.click(screen.getByRole("button", { name: "Odśwież" }));
+  await waitFor(() => assert.equal(pending.isConnected, false));
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.equal(toggle.disabled, false);
+  assert.equal(screen.getByRole("button", { name: "OK" }).disabled, true);
+  state = "unavailable";
+  fireEvent.click(screen.getByRole("button", { name: "Odśwież" }));
+  await screen.findByText("Niedostępne");
+  assert.equal(toggle.disabled, true);
 });

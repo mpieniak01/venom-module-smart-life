@@ -2,6 +2,7 @@
 
 import type { Chart } from "chart.js";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { PanelPlaceholder } from "./panel-placeholder";
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/lib/theme";
 
@@ -207,7 +208,7 @@ export function History({ devices, deviceId, setDeviceId, period, setPeriod, rev
         !target ? <p>{copy.choose}</p> :
         error ? <div role="status"><p>{copy.failed}</p><Button variant="outline" type="button"
           onClick={() => setAttempt(value => value + 1)}>{copy.retry}</Button></div> :
-        !rows ? <p role="status">{copy.reading}</p> :
+        !rows ? <PanelPlaceholder /> :
         rows.length === 0 ? <p>{copy.empty}</p> : (
           <>
             {(charts.length > 0 || lightActivity) && (

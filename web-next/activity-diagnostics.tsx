@@ -132,7 +132,7 @@ export function SyncDiagnostics({ reports, language, timezone }: {
         n + (key === "skipped" ? r.received - r.saved : r[key]), 0)}</dd>
     </div>
   ));
-  return <details className="glass-panel min-w-0 rounded-xl p-3 text-sm text-theme-primary">
+  return <details className="min-w-0 text-sm text-theme-primary">
     <summary className="cursor-pointer font-semibold">{t.title}
       {report && <span className="ml-3 text-xs font-normal text-theme-secondary">#{report.sequence} · {stamp(report.at)}</span>}
     </summary>
