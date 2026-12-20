@@ -2,6 +2,7 @@
 
 import { ChevronDown, Lightbulb, Play, RefreshCw } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { PanelPlaceholder } from "./panel-placeholder";
 import { Button } from "@/components/ui/button";
 import { useLanguage } from "@/lib/i18n";
 
@@ -33,7 +34,7 @@ const sceneEditorCopy = {
     save: "Zapisz", cancel: "Anuluj", saving: "Zapisywanie…", saved: "Zapisano scenę.", removed: "Usunięto scenę.",
     failed: "Nie udało się zapisać zmiany.", conflict: "Scena ma nowszą wersję lub ta nazwa jest już używana.",
     reload: "Odśwież i otwórz scenę ponownie.", capabilitiesError: "Nie udało się odczytać możliwości świateł.",
-    noLights: "Dodaj co najmniej jedno światło.", confirmed: "Ustawienia sceny potwierdzone.",
+    noLights: "Dodaj co najmniej jedno światło.",
     unconfirmed: "Polecenie przyjęte. Nie wszystkie ustawienia zostały potwierdzone.",
   },
   en: {
@@ -42,7 +43,7 @@ const sceneEditorCopy = {
     save: "Save", cancel: "Cancel", saving: "Saving…", saved: "Scene saved.", removed: "Scene deleted.",
     failed: "The change could not be saved.", conflict: "This scene has a newer revision or the name is already in use.",
     reload: "Refresh and reopen the scene.", capabilitiesError: "Could not load light capabilities.",
-    noLights: "Add at least one light.", confirmed: "Scene settings confirmed.",
+    noLights: "Add at least one light.",
     unconfirmed: "Command accepted. Some settings were not confirmed.",
   },
   de: {
@@ -51,7 +52,7 @@ const sceneEditorCopy = {
     save: "Speichern", cancel: "Abbrechen", saving: "Wird gespeichert…", saved: "Szene gespeichert.", removed: "Szene gelöscht.",
     failed: "Die Änderung konnte nicht gespeichert werden.", conflict: "Die Szene hat eine neuere Version oder der Name ist bereits belegt.",
     reload: "Aktualisiere die Ansicht und öffne die Szene erneut.", capabilitiesError: "Die Lichtfunktionen konnten nicht geladen werden.",
-    noLights: "Füge mindestens ein Licht hinzu.", confirmed: "Szeneneinstellungen bestätigt.",
+    noLights: "Füge mindestens ein Licht hinzu.",
     unconfirmed: "Befehl angenommen. Einige Einstellungen wurden nicht bestätigt.",
   },
 };
@@ -242,7 +243,7 @@ export function Scenes({ copy, offline, refresh }: {
   const [items, setItems] = useState<Scene[]>();
   const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
   const [pending, setPending] = useState<string>();
-  const [result, setResult] = useState<{ id: string; message: "actionError" | "accepted" | "confirmed" | "unconfirmed" }>();
+  const [result, setResult] = useState<{ id: string; message: "actionError" | "unconfirmed" }>();
   const [attempt, setAttempt] = useState(0);
   const [openScene, setOpenScene] = useState<string>();
   const previewPrefix = useId();
@@ -291,8 +292,7 @@ export function Scenes({ copy, offline, refresh }: {
       });
       if (!response.ok) throw new Error("Scene activation failed");
       const outcome: { confirmed?: boolean } = await response.json();
-      const message = outcome.confirmed == null ? "accepted" : outcome.confirmed ? "confirmed" : "unconfirmed";
-      setResult({ id: scene.id, message });
+      if (outcome.confirmed === false) setResult({ id: scene.id, message: "unconfirmed" });
       refresh();
     } catch {
       setResult({ id: scene.id, message: "actionError" });
@@ -302,7 +302,7 @@ export function Scenes({ copy, offline, refresh }: {
   }
 
   return (
-    <div className="max-w-3xl space-y-3">
+    <div data-smart-life-body className="max-w-3xl space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button type="button" className="min-h-11" disabled={loadState !== "ready" || Boolean(editor || pending)}
           onClick={() => edit()}>{labels.create}</Button>
@@ -321,7 +321,7 @@ export function Scenes({ copy, offline, refresh }: {
       )}
       {
         loadState === "error" ? <p role="status">{label.loadError}</p> :
-        loadState === "loading" ? <p role="status">{label.loading}</p> :
+        loadState === "loading" && !items ? <PanelPlaceholder /> :
         items?.length === 0 ? <p>{label.empty}</p> : null}
       {!!items?.length && (
         <ul className="space-y-2 sm:space-y-3">
@@ -356,7 +356,7 @@ export function Scenes({ copy, offline, refresh }: {
                 </div>
                 {result?.id === scene.id && (
                   <p role="status" className="ml-12 mt-1 text-sm text-theme-secondary">
-                    {result.message === "confirmed" || result.message === "unconfirmed"
+                    {result.message === "unconfirmed"
                       ? labels[result.message] : label[result.message]}
                   </p>
                 )}

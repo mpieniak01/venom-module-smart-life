@@ -324,3 +324,43 @@ test("optional cast rating only submits the selected actor", async t => {
   assert.deepEqual(changes, [["PATCH", "titles/tv-42/role", { actor: "B", rating: 9 }]]);
   assert.equal(title.rating, 7);
 });
+
+test("cached titles are visible before the initial background sync completes", async t => {
+  t.after(cleanup);
+  const sync = Promise.withResolvers();
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (path.endsWith("/sync")) return sync.promise;
+    if (path.endsWith("/state?compact=true")) return Response.json({ ...library(), stale: ++reads === 1 });
+    return Response.json({});
+  });
+  render(createElement(SmartTV, { language: "pl", deviceId: "" }));
+  await screen.findByText("Devs");
+  assert.equal(reads, 1);
+  sync.resolve(Response.json({}));
+  await waitFor(() => assert.equal(reads, 2));
+});
+
+test("a successful revision clears a library error and resumes polling", async t => {
+  t.after(cleanup);
+  const poll = capturePoll(t, 15000);
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async path => {
+    if (!path.endsWith("/state?compact=true")) return Response.json({});
+    reads++;
+    if (reads === 2 || reads === 3) return Response.json({}, { status: 502 });
+    return Response.json(library());
+  });
+  const view = revision => createElement(SmartTV, { language: "pl", deviceId: "", revision });
+  const { rerender } = render(view(0));
+  await screen.findByText("Devs");
+  rerender(view(1));
+  await screen.findByRole("alert");
+  await act(async () => rerender(view(2)));
+  assert.ok(screen.getByRole("alert"));
+  assert.ok(screen.getByText("Devs"));
+  rerender(view(3));
+  await waitFor(() => assert.ok(!screen.queryByRole("alert")));
+  await poll();
+  assert.equal(reads, 5);
+});

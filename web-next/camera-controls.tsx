@@ -34,8 +34,8 @@ const copy = {
     panoramic: "Panoramiczny", fixed: "Po zapisanych punktach", tracking: "Śledzenie człowieka",
     loading: "Sprawdzam sterowanie…", loadError: "Sterowanie kamerą niedostępne.",
     off: "Włącz kamerę, aby zmienić ustawienia ruchu.",
-    queued: "Home Assistant przyjął polecenie.", sending: "Wysyłam polecenie…",
-    confirmed: "Home Assistant potwierdził ustawienie.", error: "Nie udało się zmienić ustawienia.",
+    sending: "Wysyłam polecenie…",
+    error: "Nie udało się zmienić ustawienia.",
   },
   en: {
     recording: "Camera recording", recordings: { "No Record": "Off", "Motion Record": "On motion", "All Record": "Continuous" },
@@ -44,8 +44,8 @@ const copy = {
     panoramic: "Panoramic", fixed: "Saved points", tracking: "Human tracking",
     loading: "Checking camera controls…", loadError: "Camera controls are unavailable.",
     off: "Turn on the camera to change movement settings.",
-    queued: "Home Assistant accepted the command.", sending: "Sending command…",
-    confirmed: "Home Assistant confirmed the setting.", error: "Could not change the setting.",
+    sending: "Sending command…",
+    error: "Could not change the setting.",
   },
   de: {
     recording: "Kameraaufzeichnung", recordings: { "No Record": "Aus", "Motion Record": "Bei Bewegung", "All Record": "Durchgehend" },
@@ -54,8 +54,8 @@ const copy = {
     panoramic: "Panorama", fixed: "Gespeicherte Punkte", tracking: "Personenverfolgung",
     loading: "Kamerasteuerung wird geprüft…", loadError: "Kamerasteuerung ist nicht verfügbar.",
     off: "Schalte die Kamera ein, um die Bewegungseinstellungen zu ändern.",
-    queued: "Home Assistant hat den Befehl angenommen.", sending: "Befehl wird gesendet…",
-    confirmed: "Home Assistant hat die Einstellung bestätigt.", error: "Die Einstellung konnte nicht geändert werden.",
+    sending: "Befehl wird gesendet…",
+    error: "Die Einstellung konnte nicht geändert werden.",
   },
 } as const;
 
@@ -64,7 +64,7 @@ const selectClass = "min-w-0 w-full rounded-md border border-theme bg-theme-surf
 export function CameraControls({ entityId, language }: { entityId: string; language: string }) {
   const [controls, setControls] = useState<Controls | "disabled" | "error">();
   const [selected, setSelected] = useState<number | null>(null);
-  const [feedback, setFeedback] = useState<"sending" | "queued" | "confirmed" | "error">();
+  const [feedback, setFeedback] = useState<"sending" | "error">();
   const pending = useRef(false);
   const revision = useRef(0);
   const lifetime = useRef<AbortController | null>(null);
@@ -123,7 +123,7 @@ export function CameraControls({ entityId, language }: { entityId: string; langu
       const result: Result = await response.json();
       if (!controller.signal.aborted) {
         setControls(result.state);
-        setFeedback(command.action !== "preset" && result.confirmed ? "confirmed" : "queued");
+        setFeedback(undefined);
       }
     } catch {
       if (!controller.signal.aborted) setFeedback("error");
@@ -195,7 +195,7 @@ export function CameraControls({ entityId, language }: { entityId: string; langu
         {label.tracking}
       </label>
     </div>
-    {(!controls.camera_on || feedback) && <p role="status" className="text-sm text-theme-secondary">
+    {(!controls.camera_on || feedback) && <p role="status" className={feedback === "sending" ? "sr-only" : "text-sm text-theme-secondary"}>
       {!controls.camera_on ? label.off : feedback && label[feedback]}
     </p>}
   </section>;

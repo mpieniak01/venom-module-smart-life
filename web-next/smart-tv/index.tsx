@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 
+import { PanelPlaceholder } from "../panel-placeholder";
 import { api } from "../devices";
 import { TitleCard } from "./card";
 import { copyFor, type Copy } from "./copy";
@@ -123,7 +124,7 @@ function Credits({ copy }: { copy: Copy }) {
   </footer>;
 }
 
-export function SmartTV({ language, deviceId }: { language: string; deviceId: string }) {
+export function SmartTV({ language, deviceId, revision = 0 }: { revision?: number; language: string; deviceId: string }) {
   const copy = copyFor(language);
   const [library, setLibrary] = useState<Library>();
   const [section, setSection] = useState<Section>("recommendations");
@@ -139,20 +140,22 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
     const controller = new AbortController();
     const { signal } = controller;
     async function init() {
-      let data = await request<Library>("/state?compact=true", "GET", undefined, signal);
+      const data = await request<Library>("/state?compact=true", "GET", undefined, signal);
       if (signal.aborted) return;
+      setLibrary(data);
       if (!data.subscriptions.length) setSection("settings");
       if (data.configured && !data.paused && !data.updating && (data.stale || !data.providers.length)) {
         await request("/sync", "POST", {}, signal);
-        data = await request<Library>("/state?compact=true", "GET", undefined, signal);
+        const updated = await request<Library>("/state?compact=true", "GET", undefined, signal);
+        if (!signal.aborted) setLibrary(updated);
       }
-      if (!signal.aborted) setLibrary(data);
+      if (!signal.aborted) setError(undefined);
     }
     void init().catch(() => {
       if (!signal.aborted) setError("error");
     });
     return () => controller.abort();
-  }, [retry]);
+  }, [retry, revision]);
 
   useEffect(() => {
     if (!library || pending || error) return;
@@ -251,7 +254,8 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
 
   const items = section === "settings" ? [] : results ?? library?.[section] ?? [];
   const needsPlatforms = !library?.subscriptions.length && ["recommendations", "new", "catalog"].includes(section);
-  return <div className="@container min-w-0 space-y-4 text-theme-primary">
+  if (!library && !error) return <PanelPlaceholder />;
+  return <div data-smart-life-body className="@container min-w-0 space-y-4 text-theme-primary">
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       {copy[error]}
       <Button size="sm" variant="outline" onClick={() => {
@@ -259,7 +263,6 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
         setRetry(i => i + 1);
       }}>{copy.retry}</Button>
     </div>}
-    {!library && !error && <p role="status">{copy.loading}</p>}
     {library && <>
       <div className="flex flex-wrap items-center gap-1">
         {sections.map(key => <Button key={key} variant={section === key ? "primary" : "ghost"}
