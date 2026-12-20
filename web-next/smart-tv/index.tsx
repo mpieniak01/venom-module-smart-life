@@ -251,7 +251,7 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
 
   const items = section === "settings" ? [] : results ?? library?.[section] ?? [];
   const needsPlatforms = !library?.subscriptions.length && ["recommendations", "new", "catalog"].includes(section);
-  return <div className="min-w-0 space-y-4 text-theme-primary">
+  return <div className="@container min-w-0 space-y-4 text-theme-primary">
     {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
       {copy[error]}
       <Button size="sm" variant="outline" onClick={() => {
@@ -320,7 +320,9 @@ export function SmartTV({ language, deviceId }: { language: string; deviceId: st
           </Button>}
         </form>}
         {needsPlatforms ? <p>{copy.choose}</p> : !items.length && !library.updating && <p>{copy.empty}</p>}
-        <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]">
+        <div className={section === "recommendations" || section === "new"
+          ? "grid grid-cols-1 gap-3 @[43rem]:grid-cols-2 @[65rem]:grid-cols-3 @[130rem]:grid-cols-6"
+          : "grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]"}>
           {items.slice(0, limit).map(item => <TitleCard key={item.id} title={item} copy={copy}
             library={library} disabled={pending} connected={Boolean(deviceId)}
             edit={change => edit(item, change)}

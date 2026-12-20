@@ -26,6 +26,7 @@ from .store import (
 from .tmdb import TMDB
 
 log = logging.getLogger(__name__)
+PICK_COUNT = 6
 
 
 def queue_rank(db, path, tasks):
@@ -42,8 +43,11 @@ def recalculate(path, revision):
                 return
             items = list(library(db))
             fresh = set(get(db, "premieres", []))
-        picks = engine.rank(items)
-        new = engine.rank([dict(t, available=t["available"] and t["id"] in fresh) for t in items])
+        picks = engine.rank(items, limit=PICK_COUNT)
+        new = engine.rank(
+            [dict(t, available=t["available"] and t["id"] in fresh) for t in items],
+            limit=PICK_COUNT,
+        )
         with database(path, write=True) as db:
             if get(db, "revision") == revision:
                 for key, rows in [("recommendations", picks), ("new", new)]:

@@ -106,3 +106,22 @@ def test_feed_checkpoint_survives_failed_sync_and_partial_response(catalog, monk
     assert feed.await_args.args[1] == last
     with store.database(path) as db:
         assert store.get(db, "changes_since") == store.get(db, "sync")
+
+
+def test_six_distinct_picks_in_both_sections(tmp_path, monkeypatch):
+    path = tmp_path / "tv.db"
+    rows = [{"id": f"movie-{n}", "title": str(n), "available": True} for n in range(9)]
+    monkeypatch.setattr(jobs, "library", lambda db: rows)
+    monkeypatch.delenv("SMART_TV_EMBEDDING_MODEL", raising=False)
+    monkeypatch.delenv("SMART_TV_LLM_MODEL", raising=False)
+    fresh = [row["id"] for row in rows[:7]]
+    with store.database(path, write=True) as db:
+        store.put(db, "revision", "test")
+        store.put(db, "premieres", fresh)
+    jobs.recalculate(path, "test")
+    with store.database(path) as db:
+        for section in ("recommendations", "new"):
+            picks = store.get(db, section)
+            assert len(picks) == len({key for key, _ in picks}) == 6
+            if section == "new":
+                assert all(key in fresh for key, _ in picks)
