@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -48,6 +48,7 @@ from .camera_control import (
     plan_camera_command,
     read_camera_controls,
 )
+from .camera_follow import FollowSample, FollowStop
 from .camera_live import CameraLive, CameraMovement
 from .ha_socket import HomeAssistantSocketError, daily_energy, state_changes
 from .ha_startup import (
@@ -1462,20 +1463,24 @@ async def camera_control_state(entity_id: EntityId, response: Response) -> Camer
 
 
 @router.post("/devices/{entity_id}/camera-control")
-async def control_camera(entity_id: EntityId, request: CameraCommand) -> CameraControlResult:
-    config, token = load_config()
-    settings = camera_settings(configured_device(config, entity_id))
-    async with home_assistant_client(token) as client:
-        current = await read_camera_controls(client, entity_id, settings, read_entity)
-        service, data, matches = plan_camera_command(settings, current, request)
-        await query(client, "POST", f"services/{service}", json=data)
-        for attempt in range(5):
-            if attempt:
-                await asyncio.sleep(0.35)
+async def control_camera(
+    entity_id: EntityId, request: CameraCommand, http: Request,
+) -> CameraControlResult:
+    live = configured_live_camera(entity_id, http)
+    with live.manual_command() if live else nullcontext():
+        config, token = load_config()
+        settings = camera_settings(configured_device(config, entity_id))
+        async with home_assistant_client(token) as client:
             current = await read_camera_controls(client, entity_id, settings, read_entity)
-            if matches(current):
-                return CameraControlResult(state=current, confirmed=True)
-        return CameraControlResult(state=current, confirmed=False)
+            service, data, matches = plan_camera_command(settings, current, request)
+            await query(client, "POST", f"services/{service}", json=data)
+            for attempt in range(5):
+                if attempt:
+                    await asyncio.sleep(0.35)
+                current = await read_camera_controls(client, entity_id, settings, read_entity)
+                if matches(current):
+                    return CameraControlResult(state=current, confirmed=True)
+            return CameraControlResult(state=current, confirmed=False)
 
 
 @router.get("/devices/{entity_id}/camera-analysis", response_model_exclude={"image"})
@@ -1506,17 +1511,22 @@ async def camera_analysis_frame(
     )
 
 
-async def powered_camera_live(entity_id: str, request: Request) -> CameraLive:
+def configured_live_camera(entity_id: str, request: Request) -> CameraLive | None:
     monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
     monitor = monitors.get(entity_id)
-    if monitor is None or monitor.live is None:
+    return monitor.live if monitor else None
+
+
+async def powered_camera_live(entity_id: str, request: Request) -> CameraLive:
+    live = configured_live_camera(entity_id, request)
+    if live is None:
         raise HTTPException(404, detail="camera_live_not_configured")
     _, token = load_config()
     async with home_assistant_client(token) as client:
         power, _ = await read_entity(client, entity_id)
     if power != "on":
         raise HTTPException(409, detail="camera_control_unavailable")
-    return monitor.live
+    return live
 
 
 @router.get("/devices/{entity_id}/camera-analysis/live")
@@ -1542,16 +1552,56 @@ async def camera_live_view(entity_id: EntityId, request: Request) -> StreamingRe
     )
 
 
+@router.post("/devices/{entity_id}/camera-analysis/follow")
+async def camera_follow(
+    entity_id: EntityId, request: Request, body: FollowSample | FollowStop,
+) -> dict[str, str | int | None]:
+    live = configured_live_camera(entity_id, request)
+    if not live:
+        raise HTTPException(404, detail="camera_live_not_configured")
+    if isinstance(body, FollowStop):
+        live.stop_follow(body.stop)
+        return {"token": None}
+    if live.manual_commands:
+        raise HTTPException(409, detail="camera_follow_preempted")
+    if body.token is None:
+        revision = live.manual_revision
+        # Never change on-camera tracking settings to obtain control.
+        config, token = load_config()
+        settings = configured_device(config, entity_id).camera_control
+        if settings:
+            async with home_assistant_client(token) as client:
+                current = await read_camera_controls(client, entity_id, settings, read_entity)
+            if (
+                not current.camera_on
+                or current.patrol is not False
+                or current.human_tracking is not False
+            ):
+                raise HTTPException(409, detail="camera_follow_conflict")
+        else:
+            await powered_camera_live(entity_id, request)
+        if live.manual_commands or live.manual_revision != revision:
+            raise HTTPException(409, detail="camera_follow_preempted")
+    try:
+        return await live.follow(body)
+    except (OSError, TimeoutError, ValueError):
+        if body.token is not None:
+            live.stop_follow(body.token)
+        raise HTTPException(409, detail="camera_follow_unavailable") from None
+
+
 @router.post("/devices/{entity_id}/camera-analysis/move")
 async def camera_move(
     entity_id: EntityId, request: Request, movement: CameraMovement,
 ) -> dict[str, bool]:
-    live = await powered_camera_live(entity_id, request)
-    try:
-        await live.move(movement.direction, capture_process)
-    except (OSError, TimeoutError, ValueError):
-        raise HTTPException(502, detail="camera_movement_unavailable") from None
-    return {"accepted": True}
+    live = configured_live_camera(entity_id, request)
+    with live.manual_command() if live else nullcontext():
+        live = await powered_camera_live(entity_id, request)
+        try:
+            await live.move(movement.direction, capture_process)
+        except (OSError, TimeoutError, ValueError):
+            raise HTTPException(502, detail="camera_movement_unavailable") from None
+        return {"accepted": True}
 
 
 @router.get("/events")

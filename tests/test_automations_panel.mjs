@@ -267,3 +267,86 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   await act(async () => fireEvent.click(screen.getByRole("tab", { name: "Urządzenia" })));
   assert.equal(reopened.closed, true);
 });
+
+
+test("creates a typed Vision trigger and edits the object count without invoking the scene", async (t) => {
+  t.after(cleanup);
+  const api = "/api/v1/smart-home";
+  const camera = {
+    id: "vision.usb", name: "USB", capabilities: ["vision.person", "vision.objects"],
+  };
+  const scene = { id: "evening", name: "Wieczór" };
+  let saved;
+  const writes = [];
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    const method = request?.method ?? "GET";
+    if (method !== "GET") writes.push([method, path]);
+    if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
+    if (path === api + "/devices") return Response.json([]);
+    if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
+      || path === api + "/smart-tv/capabilities") return Response.json({ enabled: false });
+    if (path === api + "/automations/capabilities") {
+      return Response.json({ devices: [camera], scenes: [scene] });
+    }
+    if (path === api + "/automations" && method === "GET") return Response.json(saved ? [saved] : []);
+    if (path === api + "/automations" && method === "POST") {
+      saved = JSON.parse(request.body);
+      return Response.json(saved, { status: 201 });
+    }
+    if (path === api + "/automations/" + saved?.id && method === "PUT") {
+      saved = { ...JSON.parse(request.body), revision: saved.revision + 1 };
+      return Response.json(saved);
+    }
+    throw new Error("Unexpected request " + method + " " + path);
+  });
+
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Automatyzacje" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Nowa automatyzacja" }));
+  const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const previous = "Poprzednia wartość (opcjonalna)";
+  const target = "Wartość docelowa";
+  change("Nazwa", "Osoba w kadrze");
+  change("Warunek uruchomienia", "state_change");
+  change("Urządzenie", camera.id);
+  assert.ok(screen.getByText(/Brak obrazu nie oznacza zniknięcia obiektu/));
+  assert.equal(screen.getByRole("option", { name: "Osoba" }).value, "vision.person");
+  change("Odczyt", "vision.person");
+  assert.equal(screen.queryByLabelText("Typ wartości"), null);
+  assert.equal(screen.queryByLabelText("Typ poprzedniej wartości"), null);
+  change(previous, "false");
+  change(target, "true");
+  change("Scena", scene.id);
+  fireEvent.click(screen.getByRole("button", { name: "Zapisz" }));
+  await screen.findByRole("heading", { name: "Osoba w kadrze" });
+  assert.equal(saved.enabled, false);
+  assert.deepEqual(saved.trigger, {
+    type: "state_change", device_id: camera.id, capability: "vision.person",
+    to: true, from_value: false, max_age_seconds: 20,
+  });
+  assert.deepEqual(saved.action, { type: "scene", scene_id: scene.id });
+
+  fireEvent.click(screen.getByRole("button", { name: "Edytuj" }));
+  assert.equal(screen.getByLabelText(previous).value, "false");
+  assert.equal(screen.getByLabelText(target).value, "true");
+  change("Odczyt", "vision.objects");
+  for (const label of [target, previous]) {
+    const field = screen.getByLabelText(label);
+    assert.equal(field.type, "number");
+    assert.equal(field.value, "");
+    for (const value of ["-1", "1.5", "65"]) {
+      change(label, value);
+      assert.equal(field.checkValidity(), false);
+    }
+  }
+  change(previous, "0");
+  change(target, "2");
+  change("Nazwa", "Dwa obiekty");
+  fireEvent.click(screen.getByRole("button", { name: "Zapisz" }));
+  await screen.findByRole("heading", { name: "Dwa obiekty" });
+  assert.deepEqual(saved.trigger, {
+    type: "state_change", device_id: camera.id, capability: "vision.objects",
+    to: 2, from_value: 0, max_age_seconds: 20,
+  });
+  assert.deepEqual(writes, [["POST", api + "/automations"], ["PUT", api + "/automations/" + saved.id]]);
+});

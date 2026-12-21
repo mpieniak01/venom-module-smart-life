@@ -43,6 +43,8 @@ type ValueKind = "text" | "number" | "boolean";
 
 const messages = {
   pl: {
+    visionHelp: "Wybierz zaufane źródło Vision. Zmianę potwierdzają dwie kolejne klatki. Brak obrazu nie oznacza zniknięcia obiektu.",
+    visionLabels: {"vision.person":"Osoba","vision.motion":"Ruch obiektu","vision.objects":"Liczba wykrytych obszarów","vision.chair":"Krzesło","vision.door":"Drzwi","vision.table":"Stół","vision.bottle":"Butelka","vision.plant":"Roślina","vision.sofa":"Kanapa","vision.car":"Samochód","vision.bicycle":"Rower","vision.monitor":"Monitor","vision.television":"Telewizor","vision.cabinet":"Szafka","vision.curtain":"Zasłona","vision.lamp":"Lampa","vision.animal":"Zwierzę"},
     tab: "Automatyzacje", add: "Nowa automatyzacja", refresh: "Odśwież", empty: "Brak automatyzacji.",
     name: "Nazwa", edit: "Edytuj", remove: "Usuń", confirmDelete: "Usunąć automatyzację?",
     enabled: "Włączona", disabled: "Wyłączona",
@@ -82,6 +84,8 @@ const messages = {
     restoring: "Przywracanie ustawień", succeeded: "Zakończone", cancelled: "Anulowane", failedRun: "Błąd",
   },
   en: {
+    visionHelp: "Choose a trusted Vision source. Two consecutive frames confirm each change. Missing video does not mean an object disappeared.",
+    visionLabels: {"vision.person":"Person","vision.motion":"Object motion","vision.objects":"Detected region count","vision.chair":"Chair","vision.door":"Door","vision.table":"Table","vision.bottle":"Bottle","vision.plant":"Plant","vision.sofa":"Sofa","vision.car":"Car","vision.bicycle":"Bicycle","vision.monitor":"Monitor","vision.television":"TV","vision.cabinet":"Cabinet","vision.curtain":"Curtain","vision.lamp":"Lamp","vision.animal":"Animal"},
     tab: "Automations", add: "New automation", refresh: "Refresh", empty: "No automations.",
     name: "Name", edit: "Edit", remove: "Delete", confirmDelete: "Delete this automation?",
     enabled: "Enabled", disabled: "Disabled",
@@ -121,6 +125,8 @@ const messages = {
     restoring: "Restoring settings", succeeded: "Completed", cancelled: "Cancelled", failedRun: "Failed",
   },
   de: {
+    visionHelp: "Wähle eine vertrauenswürdige Vision-Quelle. Zwei aufeinanderfolgende Bilder bestätigen Änderungen. Ein Bildausfall zählt nicht als Verschwinden.",
+    visionLabels: {"vision.person":"Person","vision.motion":"Objektbewegung","vision.objects":"Anzahl erkannter Bereiche","vision.chair":"Stuhl","vision.door":"Tür","vision.table":"Tisch","vision.bottle":"Flasche","vision.plant":"Pflanze","vision.sofa":"Sofa","vision.car":"Auto","vision.bicycle":"Fahrrad","vision.monitor":"Monitor","vision.television":"Fernseher","vision.cabinet":"Schrank","vision.curtain":"Vorhang","vision.lamp":"Lampe","vision.animal":"Tier"},
     tab: "Automatisierungen", add: "Neue Automatisierung", refresh: "Aktualisieren", empty: "Keine Automatisierungen.",
     name: "Name", edit: "Bearbeiten", remove: "Löschen", confirmDelete: "Automatisierung löschen?",
     enabled: "Aktiviert", disabled: "Deaktiviert",
@@ -188,7 +194,8 @@ const reasonText: Record<string, [string, string, string]> = {
   state_changed: ["Potwierdzono zmianę stanu.", "State change confirmed.", "Zustandsänderung bestätigt."],
 };
 
-const runStatus: Record<string, keyof Copy> = {
+type TextKey = { [K in keyof Copy]: Copy[K] extends string ? K : never }[keyof Copy];
+const runStatus: Record<string, TextKey> = {
   pending: "pending", applying: "applying", boosting: "boosting", restoring: "restoring",
   succeeded: "succeeded", cancelled: "cancelled", failed: "failedRun",
 };
@@ -223,15 +230,16 @@ function valueKind(value: Scalar | null | undefined): ValueKind {
   return "text";
 }
 
-function ValueField({ label, name, kind, value, optional, copy }: {
-  label: string; name: string; kind: ValueKind; value?: Scalar | null; optional?: boolean; copy: Copy;
+function ValueField({ label, name, kind, value, optional, objectCount, copy }: {
+  label: string; name: string; kind: ValueKind; value?: Scalar | null; optional?: boolean; objectCount?: boolean; copy: Copy;
 }) {
   return <Field label={label}>{kind === "boolean" ?
     <select name={name} className={inputClass} defaultValue={typeof value === "boolean" ? String(value) : ""} required={!optional}>
       <option value="">{copy.choose}</option><option value="true">{copy.yes}</option><option value="false">{copy.no}</option>
     </select> :
     <input className={inputClass} name={name} defaultValue={valueKind(value) === kind ? String(value ?? "") : ""}
-      type={kind} step={kind === "number" ? "any" : undefined} maxLength={128} required={!optional} />}
+      type={kind} step={kind === "number" && !objectCount ? "any" : undefined}
+      min={objectCount ? 0 : undefined} max={objectCount ? 64 : undefined} maxLength={128} required={!optional} />}
   </Field>;
 }
 
@@ -282,6 +290,13 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
   const boost = usesRpm && actionType === "purifier_boost";
   const rpm = initialTrigger?.type === "rpm_fall" ? initialTrigger : undefined;
   const transition = initialTrigger?.type === "state_change" ? initialTrigger : undefined;
+  const [capability, setCapability] = useState(transition?.capability ?? "");
+  const vision = !usesRpm && deviceId.startsWith("vision.") && capability.startsWith("vision.");
+  const objectCount = vision && capability === "vision.objects";
+  const visionKind = objectCount ? "number" : "boolean";
+  const targetKind = vision ? visionKind : kind;
+  const fromKind = vision ? visionKind : previousKind;
+  const labels: Record<string, string> = copy.visionLabels;
   const originalBoost = initialAction?.type === "purifier_boost" ? initialAction : undefined;
   const maxDuration = purifier?.boost_supervised && !canEnableBoost(purifier) ? 299 : 300;
 
@@ -299,7 +314,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
       stable_seconds: Number(get("stable")), max_age_seconds,
     } : {
       type: "state_change", device_id: deviceId, capability: get("capability"),
-      to: readValue(get("to"), kind), from_value: from === "" ? null : readValue(from, previousKind), max_age_seconds,
+      to: readValue(get("to"), targetKind), from_value: from === "" ? null : readValue(from, fromKind), max_age_seconds,
     };
     if (trigger.type === "rpm_fall" && trigger.low >= trigger.high) {
       setError("badThresholds");
@@ -327,10 +342,11 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
       <Field label={copy.trigger}><select className={inputClass} value={triggerType} onChange={(event) => {
         setTrigger(event.target.value as Rule["trigger"]["type"]);
         setDeviceId("");
+        setCapability("");
       }}>
         <option value="rpm_fall">{copy.rpmFall}</option><option value="state_change">{copy.stateChange}</option>
       </select></Field>
-      <Field label={copy.device}><select className={inputClass} value={deviceId} required onChange={event => setDeviceId(event.target.value)}>
+      <Field label={copy.device}><select className={inputClass} value={deviceId} required onChange={event => { setDeviceId(event.target.value); setCapability(""); }}>
         <Options choose={copy.choose} items={capabilities.devices.filter(item => usesRpm ? item.capabilities.includes("purifier.rpm") : item.capabilities.length > 0)} />
       </select></Field>
       </>}
@@ -341,19 +357,21 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
         <NumberField label={copy.stable} name="stable" min={0} max={60} value={rpm?.stable_seconds ?? 5} step="any" />
       </> : <>
         <Field label={copy.capability}><select className={inputClass} name="capability" required key={deviceId}
-          defaultValue={deviceId === transition?.device_id ? transition.capability : ""}>
-          <Options choose={copy.choose} items={(device?.capabilities ?? []).map(name => ({id: name, name}))} />
+          value={capability} onChange={event => setCapability(event.target.value)}>
+          <Options choose={copy.choose} items={(device?.capabilities ?? []).map(name => ({id: name, name: labels[name] ?? name}))} />
         </select></Field>
-        <Field label={copy.valueType}><select className={inputClass} value={kind} onChange={event => setKind(event.target.value as ValueKind)}>
+        {deviceId.startsWith("vision.") && <p className="text-sm text-theme-secondary sm:col-span-2">{copy.visionHelp}</p>}
+        {!vision && <Field label={copy.valueType}><select className={inputClass} value={kind} onChange={event => setKind(event.target.value as ValueKind)}>
           <option value="text">{copy.text}</option><option value="number">{copy.number}</option><option value="boolean">{copy.boolean}</option>
-        </select></Field>
-        <ValueField key={`to-${kind}`} label={copy.value} name="to" kind={kind} value={transition?.to} copy={copy} />
-        <Field label={copy.previousType}><select className={inputClass} value={previousKind}
+        </select></Field>}
+        <ValueField key={`to-${targetKind}-${capability}`} label={copy.value} name="to" kind={targetKind}
+          objectCount={objectCount} value={transition?.to} copy={copy} />
+        {!vision && <Field label={copy.previousType}><select className={inputClass} value={previousKind}
           onChange={event => setPreviousKind(event.target.value as ValueKind)}>
           <option value="text">{copy.text}</option><option value="number">{copy.number}</option><option value="boolean">{copy.boolean}</option>
-        </select></Field>
-        <ValueField key={`from-${previousKind}`} label={copy.previous} name="from" kind={previousKind}
-          value={transition?.from_value} copy={copy} optional />
+        </select></Field>}
+        <ValueField key={`from-${fromKind}-${capability}`} label={copy.previous} name="from" kind={fromKind}
+          objectCount={objectCount} value={transition?.from_value} copy={copy} optional />
       </>}
       <NumberField label={copy.maxAge} name="maxAge" min={1} max={300} value={initialTrigger?.max_age_seconds ?? 20} />
     </fieldset>

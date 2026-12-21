@@ -4,7 +4,9 @@ import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, LoaderCircle, Maximize2, Min
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { VisionOverlay } from "@/lib/optional-modules/vision";
 
+import { useCameraFollow } from "./camera-follow";
 import { CameraTile, CameraZoom } from "./camera-tile";
 import { api } from "./devices";
 
@@ -177,6 +179,7 @@ export function CameraDetails({
   const imageButton = useRef<HTMLButtonElement>(null);
   const previousExpanded = useRef(expanded);
   const { analysis, endpoint } = useCameraAnalysis(entityId, !inline);
+  const follow = useCameraFollow(endpoint, language);
   const liveUrl = endpoint + "/live";
   const attachLiveImage = useCallback((element: HTMLImageElement | null) => {
     if (!element) return;
@@ -208,6 +211,7 @@ export function CameraDetails({
   }, []);
 
   async function move(direction: Direction) {
+    follow.stop();
     if (moving.current || !cameraOn) return;
     const controller = new AbortController();
     moving.current = controller;
@@ -276,27 +280,34 @@ export function CameraDetails({
       preview={control?.preview ?? "off"} onClick={() => setPreview?.(liveRequested ? "off" : "on")} />}
     {cameraOn && previewError && <p role="status" className="text-sm text-theme-secondary">{label.liveError}</p>}
     {image && (
-      <button ref={imageButton} type="button" aria-expanded={expanded}
-        disabled={testOnly || (inline && !frameReady)}
-        aria-label={expanded ? label.collapse : label.expand}
-        onClick={() => setExpanded(!expanded)}
-        className="relative mx-auto block aspect-video w-full max-w-[max(10rem,calc((85dvh_-_8rem)*16/9))] overflow-hidden rounded-xl border border-theme bg-black">
-        <Image key={image} src={image} ref={showLive ? attachLiveImage : undefined}
-          aria-hidden={inline && !frameReady}
-          loading={showLive ? "eager" : undefined}
-          alt={showLive ? label.live : label.image} fill unoptimized className="object-contain"
+      <div className="relative mx-auto aspect-video w-full max-w-[max(10rem,calc((85dvh_-_8rem)*16/9))] overflow-hidden rounded-xl border border-theme bg-black">
+        <button ref={imageButton} type="button" aria-expanded={expanded}
+          disabled={testOnly || (inline && !frameReady)}
+          aria-label={expanded ? label.collapse : label.expand}
+          onClick={() => setExpanded(!expanded)}
+          className="relative block size-full">
+          <Image key={image} src={image} ref={showLive ? attachLiveImage : undefined}
+            aria-hidden={inline && !frameReady}
+            loading={showLive ? "eager" : undefined}
+            alt={showLive ? label.live : label.image} fill unoptimized className="object-contain"
+            style={{ transform: "scale(" + zoom + ")" }}
+            onError={() => showLive ? failLive() : setFailedFrame(capturedAt ?? undefined)} />
+          {showLive && !frameReady && <span role="status"
+            className="absolute inset-0 flex items-center justify-center gap-2 bg-slate-950 text-sm text-slate-200">
+            <LoaderCircle aria-hidden className="size-5 text-violet-400 motion-safe:animate-spin" />
+            {label.loading}
+          </span>}
+          {!expanded && !testOnly && (!showLive || frameReady) && <span className="absolute bottom-2 right-2 grid size-9 place-items-center rounded-lg border border-white/20 bg-black/65 text-white backdrop-blur-sm">
+            <Maximize2 aria-hidden className="size-4" />
+          </span>}
+        </button>
+        <VisionOverlay active={showLive && frameReady && !testOnly} source="xiaomi"
+          getFrame={() => imageButton.current?.querySelector("img") ?? null}
           style={{ transform: "scale(" + zoom + ")" }}
-          onError={() => showLive ? failLive() : setFailedFrame(capturedAt ?? undefined)} />
-        {showLive && !frameReady && <span role="status"
-          className="absolute inset-0 flex items-center justify-center gap-2 bg-slate-950 text-sm text-slate-200">
-          <LoaderCircle aria-hidden className="size-5 text-violet-400 motion-safe:animate-spin" />
-          {label.loading}
-        </span>}
-        {!expanded && !testOnly && (!showLive || frameReady) && <span className="absolute bottom-2 right-2 grid size-9 place-items-center rounded-lg border border-white/20 bg-black/65 text-white backdrop-blur-sm">
-          <Maximize2 aria-hidden className="size-4" />
-        </span>}
-      </button>
+          onResult={follow.onResult} onEnabledChange={enabled => { if (!enabled) follow.stop(); }} />
+      </div>
     )}
+    {showLive && frameReady && !testOnly && follow.controls}
     {(inline ? showLive && frameReady : image || canLive) && <div
       className="mx-auto flex w-full max-w-md flex-wrap items-center justify-center gap-3">
       {canLive && !testOnly && <div role="group" aria-label={label.move}

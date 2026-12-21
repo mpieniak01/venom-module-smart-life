@@ -27,6 +27,7 @@ from ..automation_models import (
 )
 from ..automation_store import AutomationStore, RuleConflict, RuleNotFound
 from ..xiaomi_lan import LanUnavailable
+from . import vision_signals
 from .automation_gateway import (
     DeviceGateway,
     device_capabilities,
@@ -153,13 +154,18 @@ def validate_rule(rule: AutomationRule) -> None:
     from . import smart_home as home
 
     config = home.load_device_config()
-    source = DeviceGateway(config).devices.get(rule.trigger.device_id)
-    if source is None or trigger_capability(rule) not in device_capabilities(source):
+    gateway = DeviceGateway(config)
+    if not gateway.supports(rule.trigger.device_id, trigger_capability(rule)):
         raise HTTPException(422, detail="unsupported_automation_source")
+    if (
+        rule.trigger.device_id not in gateway.devices
+        and rule.trigger.device_id.startswith("vision.")
+    ):
+        vision_signals.validate_trigger(rule.trigger)
     if isinstance(rule.action, SceneAction):
         if not any(row.id == rule.action.scene_id for row, _ in home.configured_scenes(config)):
             raise HTTPException(422, detail="scene_not_found")
-    elif rule.enabled and not venom_timer_allowed(source):
+    elif rule.enabled and not venom_timer_allowed(gateway.devices[rule.trigger.device_id]):
         raise HTTPException(409, detail="purifier_unattended_not_verified")
 
 
@@ -190,6 +196,13 @@ async def capabilities(response: Response) -> Capabilities:
                 boost_venom_timer=venom_timer_allowed(device),
             )
             for device in config.devices if device_capabilities(device)
+        ] + [
+            DeviceCapability(
+                id=key, name=f"Vision · {name}", capabilities=vision_signals.signals(key),
+                boost_supervised=False,
+            )
+            for key, name in vision_signals.sources().items()
+            if key not in DeviceGateway(config).devices
         ],
         scenes=[
             SceneCapability(id=row.id, name=scene.name)

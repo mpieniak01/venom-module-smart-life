@@ -19,6 +19,16 @@ Zrzuty pochodzą z lokalnej instalacji Venoma z 16 grudnia 2026 r. Wykresy aktyw
 
 **Oczyszczacz powietrza.** Włącz urządzenie i wybierz tryb **Ręczny**. W obsługiwanych modelach suwak ustawia poziom od 0 do 14. RPM pokazuje zmierzone obroty wentylatora. W historii sprawdzisz zmiany stężenia PM2.5.
 
+**Vision i obrót kamery.** W podglądzie Xiaomi w Smart Life lub Pilocie naciśnij **Vision**, żeby zobaczyć obiekty rozpoznane na bieżących klatkach. Na PC podgląd kamery USB również obsługuje Vision. Rozpoznawanie wymaga włączonego modułu Vision w Venomie.
+
+Śledzenie działa w podglądzie Xiaomi. Najpierw wyłącz patrol i śledzenie człowieka w kamerze. Pod obrazem wybierz numer obiektu z wynikiem od 60%. Kamera podąża za wybranym celem, dopóki podgląd jest widoczny. Do korekty potrzebne są dwie kolejne pozycje poza strefą centralną wskazujące ten sam kierunek. Słaby wynik rozpoznania wstrzymuje obrót. Panel pokazuje stan śledzenia i licznik kroków.
+
+Po każdym kroku sterownik przez 0,6 s czeka na stabilizację obrazu. Kolejne kroki wysyła najwyżej raz na 1,2 s i do 20 razy na wybór. Przycisk **STOP**, ręczne sterowanie, utrata celu lub obrazu i opuszczenie podglądu przerywają śledzenie. Trwający krok może się dokończyć. Po nałożeniu się dwóch podobnych obiektów Vision może utracić ich identyfikatory. Aby wznowić śledzenie, ponownie wybierz cel.
+
+**Reguły Vision.** Po skonfigurowaniu zaufanego dostawcy Vision z prywatnym tokenem serwera i opcją `--automation` wybierz źródło przy zmianie stanu. `vision.person` oznacza obecność człowieka, `vision.motion` ruch obiektu, a `vision.objects` liczbę obiektów. Uwzględniane są wykrycia z wynikiem od 0,6. Każdy sygnał wymaga dwóch kolejnych zgodnych próbek i wygasa po 2,5 s. Brak danych oznacza stan nieznany. Podgląd w panelu i odtwarzanie pliku nie wyzwalają tych reguł.
+
+Model semantyczny Vision udostępnia też 14 kategorii, np. krzesło i butelkę. Wybierz wartość tak/nie dla obecności lub liczbę całkowitą od 0 do 64 dla liczby obiektów. Z katalogu Vision uruchom dostawcę Xiaomi poleceniem `python -m scripts.provider xiaomi --entity switch.cam --automation`. Zastąp przykładowy identyfikator właściwym identyfikatorem kamery. Token pozostaje w środowisku zaufanego dostawcy.
+
 ## Aktywność użytkownika
 
 [![Kroki i dystans przez siedem dni na danych przykładowych](docs/assets/activity-pl.jpeg)](docs/assets/activity-pl.jpeg)
