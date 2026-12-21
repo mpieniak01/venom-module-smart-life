@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from time import monotonic
 
@@ -99,6 +99,7 @@ class CameraLive:
         self.lock = asyncio.Lock()
         self.commands = asyncio.Lock()
         self.manual_revision = 0
+        self.manual_commands = 0
         self._preview: _Preview | None = None
 
     async def _produce(self, preview: _Preview) -> None:
@@ -199,6 +200,15 @@ class CameraLive:
         async with self.lock:
             return await capture()
 
+    @contextmanager
+    def manual_command(self):
+        self.manual_commands += 1
+        self.stop_follow()
+        try:
+            yield
+        finally:
+            self.manual_commands -= 1
+
     def stop_follow(self, token: str | None = None) -> None:
         # A manual action also invalidates a concurrent start awaiting HA state.
         if token is None:
@@ -212,7 +222,7 @@ class CameraLive:
         preview = self._active()
         now = monotonic()
         if (
-            not preview or not preview.viewers or not preview.frame
+            self.manual_commands or not preview or not preview.viewers or not preview.frame
             or now - preview.published > 1 or self.commands.locked()
             or not preview.process or not preview.process.stdin
         ):

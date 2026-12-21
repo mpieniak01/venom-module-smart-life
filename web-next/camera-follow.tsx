@@ -50,6 +50,7 @@ type Target = {
   profile: string;
   token?: string;
   busy: boolean;
+  pending?: Promise<void>;
   after: number;
 };
 
@@ -60,8 +61,9 @@ const headers = { "Content-Type": "application/json" };
 
 function release(url: string, token: string) {
   // The camera only accepts individual steps. No recurring commands run on the server.
-  void fetch(url, {
-    method: "POST", headers, keepalive: true, body: JSON.stringify({ stop: token }),
+  return fetch(url, {
+    method: "POST", headers, keepalive: true, signal: AbortSignal.timeout(1500),
+    body: JSON.stringify({ stop: token }),
   }).catch(() => undefined);
 }
 
@@ -78,13 +80,26 @@ export function useCameraFollow(endpoint: string, language: string) {
   const target = useRef<Target | null>(null);
   const [frame, setFrame] = useState<VisionResult | null>(null);
   const [selected, setSelected] = useState<number>();
+  const releasingRef = useRef(false);
+  const [releasing, setReleasing] = useState(false);
   const [progress, setProgress] = useState<Progress>();
   const [message, setMessage] = useState<Feedback>();
 
   const stop = useCallback((reason?: Feedback) => {
     const active = target.current;
     target.current = null;
-    if (active?.token) release(url, active.token);
+    if (active) {
+      releasingRef.current = true;
+      setReleasing(true);
+      const token = active.token;
+      const firstRelease = token ? release(url, token) : Promise.resolve();
+      void Promise.allSettled([firstRelease, active.pending]).then(async () => {
+        if (!token && active.token) await release(url, active.token);
+      }).finally(() => {
+        releasingRef.current = false;
+        setReleasing(false);
+      });
+    }
     setSelected(undefined);
     setProgress(undefined);
     setMessage(reason);
@@ -108,7 +123,6 @@ export function useCameraFollow(endpoint: string, language: string) {
   }, [stop]);
 
   async function submit(active: Target, result: VisionResult, object: VisionObject) {
-    if (active.busy || result.captured_ms <= active.after) return;
     active.busy = true;
     const { source_id, session_id, profile, origin, sequence, captured_ms } = result;
     const { track_id, center_offset } = object;
@@ -123,11 +137,8 @@ export function useCameraFollow(endpoint: string, language: string) {
       if (!response.ok) throw new Error("Follow denied");
       const data = await response.json();
       if (!data.token) throw new Error("Missing follow token");
-      if (active !== target.current) {
-        if (!active.token) release(url, data.token);
-        return;
-      }
       active.token = data.token;
+      if (active !== target.current) return;
       if (data.state === "limit") {
         stop("limit");
         return;
@@ -143,6 +154,11 @@ export function useCameraFollow(endpoint: string, language: string) {
     }
   }
 
+  function queue(active: Target, result: VisionResult, object: VisionObject) {
+    if (active.busy || result.captured_ms <= active.after) return;
+    active.pending = submit(active, result, object);
+  }
+
   function onResult(result: VisionResult | null) {
     const valid = current(result) ? result : null;
     setFrame(valid);
@@ -155,19 +171,19 @@ export function useCameraFollow(endpoint: string, language: string) {
       stop("lost");
       return;
     }
-    void submit(active, valid, object);
+    queue(active, valid, object);
   }
 
   function select(id: number) {
     const object = frame?.objects.find(item => item.track_id === id);
-    if (target.current || !current(frame) || !object || object.score < minScore) return;
+    if (target.current || releasingRef.current || !current(frame) || !object || object.score < minScore) return;
     const active = {
       id, label: object.label, session: frame.session_id, profile: frame.profile, busy: false, after: -1,
     };
     target.current = active;
     setSelected(id);
     setMessage(undefined);
-    void submit(active, frame, object);
+    queue(active, frame, object);
   }
 
   const controls = (selected || (frame?.objects.length ?? 0) > 0 || message) ? (
@@ -182,7 +198,7 @@ export function useCameraFollow(endpoint: string, language: string) {
         <label className="grid min-w-0 gap-1">
           {label.follow}
           <select className="min-h-10 w-full rounded-md border border-theme bg-theme-surface px-2 text-theme-primary"
-            value="" onChange={event => select(Number(event.currentTarget.value))}>
+            value="" disabled={releasing} onChange={event => select(Number(event.currentTarget.value))}>
             <option value="" disabled>{label.choose}</option>
             {frame.objects.map(object => <option key={object.track_id} value={object.track_id} disabled={object.score < minScore}>
               #{object.track_id} · {object.label} · {Math.round(object.score * 100)}%

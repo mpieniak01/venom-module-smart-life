@@ -1,5 +1,7 @@
 # Venom Smart Life
 
+Requires a Venom host with module ABI 1.12.0 (introduced by the Vision integration). Update the host before upgrading this module.
+
 [Wersja polska](README_PL.md) · [Setup](#setup) · [Detailed configuration in Polish](docs/PL/CONFIGURATION.md)
 
 Open `/smart-life` in Venom to control devices, review activity, check outdoor conditions and find something to watch. Chat 2.0 also offers a compact remote at `/chat2/pilot`. Available tabs depend on the installation.
