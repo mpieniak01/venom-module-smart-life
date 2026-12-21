@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: mpieniak01/Venom
-          ref: ${{ github.event_name == 'pull_request' && vars.VENOM_CORE_PR_REF || 'main' }}
+          ref: ${{ github.event_name == 'pull_request' && 'c245c96512e65d1bcdfd9554eba6f764d20828b5' || 'main' }}
           path: venom-core
           persist-credentials: false
       - uses: actions/checkout@v5
@@ -64,7 +64,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: mpieniak01/Venom
-          ref: ${{ github.event_name == 'pull_request' && vars.VENOM_CORE_PR_REF || 'main' }}
+          ref: ${{ github.event_name == 'pull_request' && 'c245c96512e65d1bcdfd9554eba6f764d20828b5' || 'main' }}
           path: venom-core
           persist-credentials: false
       - uses: actions/checkout@v5
