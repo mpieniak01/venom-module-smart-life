@@ -26,7 +26,7 @@ function fakeVision(t) {
         ...payload, profile: "hog", origin: "upload", width: 640, height: 360,
         objects: [{
           label: vision.label, score: 0.9, motion: "moving", center_offset: [0.6, 0],
-          track_id: vision.id, bbox: [400, 40, 550, 170],
+          track_id: vision.id, bbox: [400, 40, 550, 170], distance_m: null,
         }],
       });
     }
