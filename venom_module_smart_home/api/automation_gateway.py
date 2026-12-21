@@ -18,6 +18,7 @@ from ..automation_models import (
     PurifierState,
 )
 from ..xiaomi_lan import LanUnavailable, XiaomiLanConfig, read_xiaomi
+from . import vision_signals
 
 if TYPE_CHECKING:
     from . import smart_home as home
@@ -93,8 +94,16 @@ class DeviceGateway:
             raise HTTPException(422, detail="unsupported_purifier")
         return device, device.purifier
 
+    def supports(self, device_id: str, capability: str) -> bool:
+        device = self.devices.get(device_id)
+        if device is None:
+            return capability in vision_signals.signals(device_id)
+        return capability in device_capabilities(device)
+
     async def sample(self, device_id: str, capability: str) -> Observation:
         device = self.devices.get(device_id)
+        if device is None and device_id.startswith("vision."):
+            return vision_signals.sample(device_id, capability)
         source = "home_assistant"
         try:
             if device is not None and capability in device_capabilities(device):

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { VisionOverlay } from "@/lib/optional-modules/vision";
 
 import { CameraTile, CameraZoom } from "./camera-tile";
 
@@ -247,9 +248,11 @@ export function UsbCamera({ deviceId, name, language, refresh, inventoryLabel }:
   }
 
   const body = <>
-      <div hidden={phase !== "live"} className="aspect-video overflow-hidden rounded-xl border border-theme bg-black">
+      <div hidden={phase !== "live"} className="relative aspect-video overflow-hidden rounded-xl border border-theme bg-black">
         <video ref={video} aria-label={name + " · " + t.preview} muted playsInline
           className="size-full object-contain" style={{ transform: "scale(" + zoom + ")" }} />
+        <VisionOverlay active={phase === "live" && !inventoryLabel} source="usb"
+          getFrame={() => video.current} style={{ transform: "scale(" + zoom + ")" }} />
       </div>
       {phase === "opening" && <p className="text-xs text-theme-secondary" role="status">{t.opening}</p>}
       {phase === "live" && <CameraZoom language={language} label={t.zoom} resetLabel={t.resetZoom} zoom={zoom} setZoom={setZoom} />}

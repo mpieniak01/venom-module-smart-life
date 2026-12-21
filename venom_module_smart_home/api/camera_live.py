@@ -7,11 +7,12 @@ import os
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Literal
+from time import monotonic
 
 from pydantic import BaseModel, ConfigDict
 
-Direction = Literal["left", "right", "up", "down"]
+from .camera_follow import MAX_GAP, Direction, Follow, FollowSample
+
 MAX_JPEG = 512_000
 FRAME_TIMEOUT = 15
 
@@ -28,12 +29,18 @@ class _Preview:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     frame: bytes | None = None
     serial: int = 0
+    visual_serial: int = 0
+    published: float = 0
+    follow: Follow | None = None
     viewers: int = 0
     ending: bool = False
 
     def publish(self, frame: bytes) -> None:
+        if frame != self.frame:
+            self.visual_serial += 1
         self.frame = frame
         self.serial += 1
+        self.published = monotonic()
         self.changed.set()
         self.changed = asyncio.Event()
 
@@ -91,6 +98,7 @@ class CameraLive:
         self.ffmpeg = ffmpeg
         self.lock = asyncio.Lock()
         self.commands = asyncio.Lock()
+        self.manual_revision = 0
         self._preview: _Preview | None = None
 
     async def _produce(self, preview: _Preview) -> None:
@@ -191,7 +199,44 @@ class CameraLive:
         async with self.lock:
             return await capture()
 
+    def stop_follow(self, token: str | None = None) -> None:
+        # A manual action also invalidates a concurrent start awaiting HA state.
+        if token is None:
+            self.manual_revision += 1
+        # The C500 protocol only supports discrete steps. Never queue another step.
+        preview = self._preview
+        if preview and preview.follow and token in (None, preview.follow.token):
+            preview.follow = None
+
+    async def follow(self, sample: FollowSample) -> dict[str, str | int | None]:
+        preview = self._active()
+        now = monotonic()
+        if (
+            not preview or not preview.viewers or not preview.frame
+            or now - preview.published > 1 or self.commands.locked()
+            or not preview.process or not preview.process.stdin
+        ):
+            raise ValueError("No current preview")
+        follow = preview.follow
+        if sample.token is None:
+            if follow and now - follow.updated < MAX_GAP:
+                raise ValueError("Camera already follows another target")
+            preview.follow = Follow(sample, now, preview.visual_serial)
+            return preview.follow.response(None)
+        if not follow or sample.token != follow.token:
+            raise ValueError("No active target")
+        async with self.commands:
+            direction = follow.update(sample, now, preview.visual_serial)
+            if direction:
+                stream = preview.process.stdin
+                stream.write(direction.encode("ascii") + b"\n")
+                await asyncio.wait_for(stream.drain(), 0.5)
+            if follow.state == "limit":
+                self.stop_follow(follow.token)
+            return follow.response(direction)
+
     async def move(self, direction: Direction, execute: Callable[..., Awaitable[bytes]]) -> None:
+        self.stop_follow()
         async with self.commands:
             preview = self._active()
             if preview:

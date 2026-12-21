@@ -19,7 +19,6 @@ from ..automation_store import AutomationStore, StoredRule, automation_leader
 from .automation_gateway import (
     DeviceGateway,
     can_supervise,
-    device_capabilities,
     supervision_allowed,
     venom_timer_allowed,
 )
@@ -121,11 +120,9 @@ class AutomationRuntime:
             gateway = DeviceGateway(home.load_device_config())
         except (HTTPException, OSError, sqlite3.Error, ValueError):
             return False
-        source = gateway.devices.get(rule.trigger.device_id)
         if (
             current.revision != rule.revision
-            or source is None
-            or trigger_capability(rule) not in device_capabilities(source)
+            or not gateway.supports(rule.trigger.device_id, trigger_capability(rule))
         ):
             return False
         if not isinstance(rule.action, PurifierBoost):

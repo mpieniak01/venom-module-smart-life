@@ -19,6 +19,16 @@ These screenshots show a local Venom instance on 16 December 2026. Activity char
 
 **Air purifier.** Turn it on and select **Manual**. On supported models the slider sets a level from 0 to 14. RPM shows the measured fan speed. Open history to see how PM2.5 changed.
 
+**Vision and camera movement.** In the Xiaomi live preview in Smart Life or Pilot, select **Vision** to see objects detected in current frames. USB previews on a PC also support Vision. Enable the Vision module in Venom to use detection.
+
+Only the Xiaomi preview supports automatic movement. Disable patrol and onboard human tracking, then select an object ID with a score of at least 60%. The camera keeps following that target while the preview is visible. Two successive positions outside the central area must agree on the correction direction. A weak score pauses movement. The panel shows the camera state and the number of steps used.
+
+After each step the controller ignores position changes for 0.6 seconds as the camera settles. It sends at most one step every 1.2 seconds and up to 20 steps per selection. **STOP**, manual controls, loss of the target or video, and leaving the preview all cancel tracking. A step already sent may finish. If two similar objects overlap, Vision may lose their identity. Select a target again to resume.
+
+**Vision rules.** After configuring a trusted Vision provider with the private server token and enabling `--automation`, select the source under state changes. Use `vision.person` and `vision.motion` for presence and movement, or `vision.objects` for a count. Only detections with scores of at least 0.6 count. Each signal needs two consecutive matching samples and expires after 2.5 seconds. Missing readings are unknown. Camera previews and file playback cannot trigger these rules.
+
+With the Vision semantic model, a rule can also watch an individual category, such as a chair or a bottle. Select a yes/no value for presence or a whole number from 0 to 64 for the object count. The Xiaomi provider reads the existing preview with `python -m scripts.provider xiaomi --entity switch.cam --automation` from the Vision checkout. Replace the sample entity with the configured camera identifier. Keep the token in the trusted provider environment.
+
 ## User activity
 
 [![Seven days of sample steps and distance](docs/assets/activity-en.jpeg)](docs/assets/activity-en.jpeg)
