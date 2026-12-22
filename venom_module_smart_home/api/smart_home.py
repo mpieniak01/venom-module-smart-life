@@ -1552,7 +1552,13 @@ async def camera_live_view(
         if live is None or not live.preview_active:
             raise HTTPException(409, detail="camera_preview_inactive")
         # Check power once when subscribing; never start another camera session.
-        live = await powered_camera_live(entity_id, request, True)
+        try:
+            live = await powered_camera_live(entity_id, request, True)
+        except HTTPException as exc:
+            if exc.status_code != 502 or exc.detail != "home_assistant_unreachable":
+                raise
+            if not live.preview_active:
+                raise HTTPException(409, detail="camera_preview_inactive") from exc
         stream = live.stream(existing_only=True)
     else:
         # Explicit preview requests may try the configured local stream when HA

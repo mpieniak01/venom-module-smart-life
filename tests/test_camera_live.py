@@ -280,3 +280,53 @@ def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
         assert inactive.value.detail == "camera_control_unavailable"
 
     asyncio.run(exercise())
+
+
+def test_existing_preview_survives_ha_transport_error(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    from venom_module_smart_home.api import smart_home
+
+    class Live:
+        preview_active = True
+
+        async def stream(self, *, existing_only=False):
+            assert existing_only
+            yield b"existing frame"
+
+    live = Live()
+    detail = "home_assistant_unreachable"
+    close_during_check = False
+
+    async def powered(*_args):
+        if close_during_check:
+            live.preview_active = False
+        raise HTTPException(502, detail=detail)
+
+    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: live)
+    monkeypatch.setattr(smart_home, "powered_camera_live", powered)
+
+    async def exercise():
+        nonlocal detail, close_during_check
+        response = await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert [part async for part in response.body_iterator] == [b"existing frame"]
+        await response.background()
+
+        with pytest.raises(HTTPException) as explicit:
+            await smart_home.camera_live_view("switch.camera", None)
+        assert explicit.value.detail == "home_assistant_unreachable"
+
+        detail = "home_assistant_auth"
+        with pytest.raises(HTTPException) as auth:
+            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert auth.value.detail == "home_assistant_auth"
+
+        detail = "home_assistant_unreachable"
+        close_during_check = True
+        with pytest.raises(HTTPException) as inactive:
+            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert inactive.value.status_code == 409
+        assert inactive.value.detail == "camera_preview_inactive"
+
+    asyncio.run(exercise())
