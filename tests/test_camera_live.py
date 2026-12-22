@@ -41,9 +41,14 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
     async def exercise() -> None:
         try:
             async with asyncio.timeout(8):
+                assert not live.preview_active
+                async with aclosing(live.stream(existing_only=True)) as inactive:
+                    assert await anext(inactive, None) is None
+                assert not live.preview_active
                 async with aclosing(live.stream()) as first:
                     assert b"\xff\xd8initial\xff\xd9" in await anext(first)
-                    async with aclosing(live.stream()) as second:
+                    assert live.preview_active
+                    async with aclosing(live.stream(existing_only=True)) as second:
                         assert b"\xff\xd8initial\xff\xd9" in await anext(second)
                         preview = live._preview
                         assert preview is not None
@@ -220,5 +225,42 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
         assert await anext(response.body_iterator) == b"first"
         await response.background()
         assert len(closed) == 3
+
+    asyncio.run(exercise())
+
+
+def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import pytest
+    from fastapi import HTTPException
+
+    from venom_module_smart_home.api import smart_home
+
+    live = object()
+    power = "unavailable"
+
+    @asynccontextmanager
+    async def client(_token):
+        yield object()
+
+    async def read(_client, _entity):
+        return power, {}
+
+    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: live)
+    monkeypatch.setattr(smart_home, "load_config", lambda: (None, "token"))
+    monkeypatch.setattr(smart_home, "home_assistant_client", client)
+    monkeypatch.setattr(smart_home, "read_entity", read)
+
+    async def exercise():
+        nonlocal power
+        assert await smart_home.powered_camera_live("switch.camera", None, True) is live
+        with pytest.raises(HTTPException) as unavailable:
+            await smart_home.powered_camera_live("switch.camera", None)
+        assert unavailable.value.status_code == 409
+        power = "off"
+        with pytest.raises(HTTPException) as off:
+            await smart_home.powered_camera_live("switch.camera", None, True)
+        assert off.value.status_code == 409
 
     asyncio.run(exercise())

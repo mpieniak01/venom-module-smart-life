@@ -9,8 +9,8 @@ import { useTheme } from "@/lib/theme";
 
 import { ActivityChart, SleepTimeline } from "./activity-charts";
 import {
-  activityCopy, dailySleepBars, activityPeriods, activitySourceColors, activitySourceFilters, activitySourceLabel, activityTotalMetrics,
-  activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, type ActivityCopy, type ActivityData, type PhoneSync, type ActivityMetric,
+  activityCopy, activityDayAxis, dailySleepBars, activityPeriods, activitySourceColors, activitySourceFilters, activitySourceLabel, activityTotalMetrics,
+  activityMetrics, defaultMetrics, formatValue, selectActivityPeriodSeries, summarizeActivity, summarizeHeartRate, type ActivityCopy, type ActivityData, type ActivityDayAxis, type PhoneSync, type ActivityMetric,
   type ActivityPeriod, type ActivitySeries, type ActivitySource, type ActivitySourceFilter, type ActivityTotal, type SleepSession,
 } from "./activity-data";
 import { DailyInsights } from "./activity-insights";
@@ -133,7 +133,7 @@ function ActivityTable({ series, period, timezone, copy, language, label }: {
   );
 }
 
-function MetricCard({ metric, series, sessions, period, timezone, copy, language, todayTotal, history }: {
+function MetricCard({ metric, series, sessions, period, timezone, copy, language, todayTotal, history, dayAxis }: {
   metric: ActivityMetric;
   series: ActivitySeries[];
   sessions: SleepSession[];
@@ -143,6 +143,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   language: string;
   todayTotal?: ActivityTotal;
   history?: React.ReactNode;
+  dayAxis?: ActivityDayAxis;
 }) {
   const { icon: Icon, mark, accent } = cardAppearance[metric];
   const { theme } = useTheme();
@@ -159,7 +160,8 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
   const leading = readings[0];
   const periodSelection = selectActivityPeriodSeries(series, period);
   const summarySeries = periodSelection?.series ?? leading;
-  const summary = summarySeries ? summarizeActivity(summarySeries, period, timezone) : null;
+  const summary = metric !== "heart_rate" && summarySeries ? summarizeActivity(summarySeries, period, timezone) : null;
+  const heartSummary = metric === "heart_rate" ? summarizeHeartRate(series, period) : null;
   const hourly = period === "24h" && activityTotalMetrics.has(metric);
   const [pickedDay, setPickedDay] = useState("");
   const sleepBars = useMemo(() =>
@@ -187,6 +189,19 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
                 {todayTotal.at && <> · <time dateTime={todayTotal.at}>{date.format(new Date(todayTotal.at))}</time></>}
               </p>
             </>
+          ) : metric === "heart_rate" && heartSummary ? (
+            <>
+              <p className="text-2xl font-semibold tabular-nums tracking-tight text-theme-primary">
+                {formatValue(period === "24h" ? leading?.latest.value ?? heartSummary.average : heartSummary.average, "bpm", language)}
+              </p>
+              <p className="text-xs text-theme-secondary">
+                {period === "24h" && leading && <>{activitySourceLabel(leading, copy)} ·
+                  {" "}<time dateTime={leading.latest.at}>{date.format(new Date(leading.latest.at))}</time> · </>}
+                {copy.periodAverage}{period === "24h" && <>{" "}{formatValue(heartSummary.average, "bpm", language)}</>}
+                {" · "}{period === "24h" ? copy.daySamples : copy.coverage}{" "}
+                {new Intl.NumberFormat(language).format(heartSummary.coverage)}
+              </p>
+            </>
           ) : leading && summarySeries && leading.latest?.value != null ? (
             <>
               <p className="text-2xl font-semibold tabular-nums tracking-tight text-theme-primary">
@@ -212,7 +227,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
         </div>
       </header>
       <div className="relative min-w-0" style={{ height: 184 }}>
-        {hasChart ? <ActivityChart sleepBars={sleepBars} onDay={setPickedDay} metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} />
+        {hasChart ? <ActivityChart sleepBars={sleepBars} onDay={setPickedDay} metric={metric} series={series} period={period} timezone={timezone} copy={copy} language={language} dayAxis={dayAxis} />
             : history ?? <p className="grid h-full place-items-center text-center text-sm text-theme-secondary">{copy.empty}</p>}
       </div>
       {hasChart && history}
@@ -430,6 +445,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
     }
     const seriesByMetric = new Map<ActivityMetric, ActivitySeries[]>();
     for (const series of data?.series ?? []) {
+      if (series.metric === "resting_heart_rate") continue;
       if (!matches(series) && !(source === "live" && series.synced)) continue;
       const existing = seriesByMetric.get(series.metric);
       if (existing) existing.push(series);
@@ -442,14 +458,18 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
   }, [data, source]);
 
   const timezone = data?.timezone ?? "UTC";
+  const axisEnd = period === "24h" ? snapshot?.readAt : undefined;
+  const dayAxis = useMemo(() =>
+    axisEnd === undefined ? undefined : activityDayAxis(axisEnd, timezone), [axisEnd, timezone]);
+
   const date = new Intl.DateTimeFormat(language, { timeZone: timezone, dateStyle: "medium", timeStyle: "short" });
   const readTime = new Intl.DateTimeFormat(language, {
     timeZone: timezone, dateStyle: "short", timeStyle: "medium",
   });
   const todayTotals = period === "24h" && source !== "archive" ? data?.today_totals : undefined;
-  const visibleMetrics = activityMetrics.filter(metric =>
+  const visibleMetrics = activityMetrics.filter(metric => metric !== "resting_heart_rate" && (
     todayTotals?.[metric] || seriesByMetric.has(metric) || defaultMetrics.some(defaultMetric => defaultMetric === metric &&
-      (period !== "24h" || (metric !== "distance" && metric !== "active_calories"))));
+      (period !== "24h" || (metric !== "distance" && metric !== "active_calories")))));
   const lastMeasurement = data?.last_measurement_at;
   const lastSync = data?.last_synced_at;
   const hasData = (todayTotals && Object.keys(todayTotals).length > 0) || seriesByMetric.size > 0 || sessions.length > 0 || workouts.length > 0;
@@ -469,7 +489,7 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
     return <MetricCard key={metric} metric={metric} series={seriesByMetric.get(metric) ?? []}
       sessions={sessions} period={period} timezone={timezone} copy={copy} language={language}
       history={metric === "heart_rate" ? heartHistory : undefined}
-      todayTotal={todayTotals?.[metric]} />;
+      todayTotal={todayTotals?.[metric]} dayAxis={dayAxis} />;
   }
 
   return (
@@ -482,6 +502,9 @@ export function ActivityView({ language, period, setPeriod, source, setSource, r
               onChange={event => setPeriod(event.target.value as ActivityPeriod)}>
               {activityPeriods.map(value => <option key={value} value={value}>{copy.periods[value]}</option>)}
             </select>
+            {dayAxis && <span className="text-xs tabular-nums">
+              {date.format(dayAxis.start)} – {date.format(dayAxis.end)}
+            </span>}
           </label>
           <label className="grid min-w-0 gap-1 text-sm text-theme-secondary">
             {copy.filterSource}
