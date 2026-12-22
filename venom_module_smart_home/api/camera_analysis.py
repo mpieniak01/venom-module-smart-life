@@ -177,10 +177,11 @@ class CameraMonitor:
             self.read_state(client, self.config.event_entity_id),
         )
         if power.get("state") != "on":
-            if self.live:
+            powered_off = power.get("state") == "off"
+            if powered_off and self.live:
                 await self.live.close()
             self.view = CameraAnalysisView(
-                status="camera_off" if power.get("state") == "off" else "ha_unavailable",
+                status="camera_off" if powered_off else "ha_unavailable",
             )
             return
         if self.view.status in ("camera_off", "ha_unavailable"):

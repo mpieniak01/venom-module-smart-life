@@ -321,7 +321,9 @@ def test_all_rolls_up_months_and_tracks_covered_days(tmp_path):
     assert [item["day"] for item in steps] == ["2024-10-01", "2024-11-01", "2024-12-01"]
     assert [item["value"] for item in steps] == [60, None, 50]
     assert [item["coverage_days"] for item in steps] == [2, 0, 1]
-    hr_point = by_series(data, "heart_rate", "archive")["points"][0]
+    heart = by_series(data, "heart_rate", "archive")
+    assert heart["daily_values"] == {"2024-10-28": 60, "2024-10-30": 100}
+    hr_point = heart["points"][0]
     assert (hr_point["value"], hr_point["low"], hr_point["high"], hr_point["count"]) == (
         80,
         54,

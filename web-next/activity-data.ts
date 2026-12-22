@@ -43,6 +43,7 @@ export type ActivitySeries = ActivityProvenance & {
   unit: string;
   synced?: boolean;
   points: ActivityPoint[];
+  daily_values?: Record<string, number | null>;
   latest?: { at: string; value: number | null; partial: boolean } | null;
 };
 
@@ -258,9 +259,23 @@ export function selectActivityPeriodSeries(series: ActivitySeries[], period: Act
 // Heart rate is an average of readings, not an additive daily total.
 export function summarizeHeartRate(series: ActivitySeries[], period: ActivityPeriod) {
   const sources: ActivitySource[] = ["health_connect", "mi_fitness", "android", "archive"];
+  const heartSeries = series.filter(item => item.metric === "heart_rate");
+  // Keep the monthly chart, but merge actual measured days before taking its overall mean.
+  if (period === "all" && heartSeries.every(item => item.daily_values !== undefined)) {
+    const daily = new Map<string, number>();
+    for (const source of sources) {
+      for (const item of heartSeries.filter(item => item.source === source)) {
+        for (const [day, value] of Object.entries(item.daily_values ?? {})) {
+          if (value != null && !daily.has(day)) daily.set(day, value);
+        }
+      }
+    }
+    const sum = [...daily.values()].reduce((total, value) => total + value, 0);
+    return daily.size ? { average: sum / daily.size, coverage: daily.size } : null;
+  }
   const points = new Map<string, ActivityPoint>();
   for (const source of sources) {
-    for (const item of series.filter(item => item.source === source && item.metric === "heart_rate")) {
+    for (const item of heartSeries.filter(item => item.source === source)) {
       for (const point of item.points) {
         if (point.value == null) continue;
         const key = period === "24h" ? String(Date.parse(point.at)) : point.day ?? point.at;

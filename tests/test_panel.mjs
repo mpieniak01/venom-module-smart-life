@@ -87,6 +87,11 @@ test("heart rate averages sensor readings and avoids counting the same timestamp
     reading("2026-12-02", 60, "2026-12-02", 1), reading("2026-12-03", 70, "2026-12-03", 1),
   ]);
   assert.deepEqual(summarizeHeartRate([dailyArchive, dailyLive], "7d"), { average: 75, coverage: 2 });
+  const monthlyArchive = { ...dailyArchive, daily_values: { "2026-12-01": 60, "2026-12-02": 60, "2026-12-03": 70 } };
+  const monthlyLive = { ...dailyLive, daily_values: { "2026-12-03": 90, "2026-12-04": 110 } };
+  assert.deepEqual(summarizeHeartRate([monthlyArchive, monthlyLive], "all"), { average: 80, coverage: 4 });
+  assert.deepEqual(summarizeHeartRate([monthlyArchive], "all"), { average: 190 / 3, coverage: 3 });
+  assert.equal(summarizeHeartRate([{ ...monthlyLive, daily_values: {} }], "all"), null);
   const resting = { ...live, metric: "resting_heart_rate" };
   assert.equal(summarizeHeartRate([resting], "24h"), null);
 });

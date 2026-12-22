@@ -87,6 +87,36 @@ def test_fresh_event_runs_once_and_turning_off_discards_the_frame(monkeypatch):
     asyncio.run(verify())
 
 
+def test_unavailable_home_assistant_state_preserves_the_shared_preview(monkeypatch):
+    camera = monitor()
+    closed = []
+
+    class Live:
+        async def close(self):
+            closed.append(True)
+
+    camera.live = Live()
+    power = "unknown"
+
+    async def read(_client, entity):
+        return {"state": power if entity == CAMERA else "unknown"}
+
+    monkeypatch.setattr(camera, "read_state", read)
+
+    async def verify():
+        nonlocal power
+        for power in ("unknown", "unavailable"):
+            await camera.update(None, datetime.now(timezone.utc))
+            assert camera.view.status == "ha_unavailable"
+            assert not closed
+        power = "off"
+        await camera.update(None, datetime.now(timezone.utc))
+        assert camera.view.status == "camera_off"
+        assert closed == [True]
+
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("failure", ["stream_error", "model_error"])
 def test_worker_exposes_distinct_failure_states(failure, monkeypatch):
     camera = monitor()

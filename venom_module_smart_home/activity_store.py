@@ -895,6 +895,12 @@ def activity_data(
                     **_reported_writer(source, health_origins.get(metric, set())),
                     "unit": _UNITS[metric],
                     "points": points,
+                    **({
+                        "daily_values": {
+                            day.isoformat(): bucket.value(False)
+                            for day, bucket in buckets.items()
+                        },
+                    } if metric == "heart_rate" and window.period == "all" else {}),
                     "latest": {key: latest_point[key] for key in ("at", "value", "partial")},
                 }
             )

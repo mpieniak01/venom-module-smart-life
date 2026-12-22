@@ -201,8 +201,12 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
     frames = []
 
     class Live:
-        async def stream(self):
+        preview_active = True
+
+        async def stream(self, *, existing_only=False):
             try:
+                if existing_only:
+                    return
                 for frame in frames:
                     yield frame
             finally:
@@ -212,6 +216,7 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
         return Live()
 
     monkeypatch.setattr(smart_home, "powered_camera_live", powered)
+    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: Live())
 
     async def exercise():
         with pytest.raises(HTTPException) as error:
@@ -225,6 +230,10 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
         assert await anext(response.body_iterator) == b"first"
         await response.background()
         assert len(closed) == 3
+        with pytest.raises(HTTPException) as inactive:
+            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert inactive.value.status_code == 409
+        assert inactive.value.detail == "camera_preview_inactive"
 
     asyncio.run(exercise())
 
@@ -237,7 +246,10 @@ def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
 
     from venom_module_smart_home.api import smart_home
 
-    live = object()
+    class Live:
+        preview_active = True
+
+    live = Live()
     power = "unavailable"
 
     @asynccontextmanager
@@ -262,5 +274,9 @@ def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
         with pytest.raises(HTTPException) as off:
             await smart_home.powered_camera_live("switch.camera", None, True)
         assert off.value.status_code == 409
+        with pytest.raises(HTTPException) as inactive:
+            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert inactive.value.status_code == 409
+        assert inactive.value.detail == "camera_control_unavailable"
 
     asyncio.run(exercise())

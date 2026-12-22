@@ -1551,6 +1551,8 @@ async def camera_live_view(
         live = configured_live_camera(entity_id, request)
         if live is None or not live.preview_active:
             raise HTTPException(409, detail="camera_preview_inactive")
+        # Check power once when subscribing; never start another camera session.
+        live = await powered_camera_live(entity_id, request, True)
         stream = live.stream(existing_only=True)
     else:
         # Explicit preview requests may try the configured local stream when HA
@@ -1559,6 +1561,8 @@ async def camera_live_view(
         stream = live.stream()
     first = await anext(stream, None)
     if first is None:
+        if existing_only:
+            raise HTTPException(409, detail="camera_preview_inactive")
         raise HTTPException(503, detail="camera_stream_unavailable")
 
     async def close_stream() -> None:
