@@ -5,14 +5,15 @@ import { useEffect, useRef } from "react";
 
 import { useTheme } from "@/lib/theme";
 
-import { activitySourceColors, activitySourceLabel, dailySleepBars, formatValue, sleepSegments, stageName,
-  type ActivityCopy, type ActivityMetric, type ActivityPeriod, type ActivitySeries,
+import { activitySourceColors, activitySourceLabel, activityTotalMetrics, dailySleepBars, formatValue, sleepSegments, stageName,
+  type ActivityCopy, type ActivityDayAxis, type ActivityMetric, type ActivityPeriod, type ActivitySeries,
   type SleepSession } from "./activity-data";
 
 const hour = 3_600_000;
 
 type ChartPoint = {
   x: number;
+  timestamp?: number;
   y: number | null;
   low?: number | null;
   high?: number | null;
@@ -32,15 +33,20 @@ const stageStyles: Record<string, string> = {
   unknown: "bg-theme-overlay-strong",
 };
 
-function graphPoints(series: ActivitySeries, period: ActivityPeriod, bar: boolean) {
+function graphPoints(series: ActivitySeries, period: ActivityPeriod, bar: boolean, dayAxis?: ActivityDayAxis) {
   const values: ChartPoint[] = [];
   const gap = (period === "24h" ? 2 : period === "all" ? 50 * 24 : 36) * hour;
+  const hourly = dayAxis && activityTotalMetrics.has(series.metric);
   for (const point of series.points) {
     const x = Date.parse(point.at);
     if (!Number.isFinite(x)) continue;
+    if (hourly && (x + hour <= dayAxis.start || x > dayAxis.end)) continue;
     const previous = values.at(-1);
     if (!bar && previous && x - previous.x > gap) values.push({ x: (previous.x + x) / 2, y: null });
-    values.push({ x, y: point.value, low: point.low, high: point.high,
+    // Hourly totals describe the visible part of an hour, including the
+    // partial first and last bins of the rolling report.
+    const position = hourly ? (Math.max(x, dayAxis.start) + Math.min(x + hour, dayAxis.end)) / 2 : x;
+    values.push({ x: position, timestamp: x, y: point.value, low: point.low, high: point.high,
       count: point.count, coverage: point.coverage_days, partial: point.partial });
   }
   return values;
@@ -75,12 +81,13 @@ function measurementRange(datasets: { data: ChartPoint[]; borderColor: string }[
   };
 }
 
-export function ActivityChart({ sleepBars, onDay, metric, series, period, timezone, copy, language }: {
+export function ActivityChart({ sleepBars, onDay, metric, series, period, timezone, copy, language, dayAxis }: {
   sleepBars?: ReturnType<typeof dailySleepBars> | null;
   onDay?: (day: string) => void;
   metric: ActivityMetric;
   series: ActivitySeries[];
   period: ActivityPeriod;
+  dayAxis?: ActivityDayAxis;
   timezone: string;
   copy: ActivityCopy;
   language: string;
@@ -102,10 +109,14 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
       const grid = vars.getPropertyValue("--ui-border").trim() || "rgba(148, 163, 184, 0.2)";
       const colors = activitySourceColors(theme);
       const date = new Intl.DateTimeFormat(language, period === "24h"
-        ? { timeZone: timezone, hour: "2-digit", minute: "2-digit" }
+        ? { timeZone: timezone, dateStyle: "short", timeStyle: "short", hourCycle: "h23" }
         : period === "all"
           ? { timeZone: timezone, month: "short", year: "numeric" }
           : { timeZone: timezone, day: "numeric", month: "short" });
+      const clock = new Intl.DateTimeFormat(language, {
+        timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      });
+      const day = new Intl.DateTimeFormat(language, { timeZone: timezone, day: "2-digit", month: "2-digit" });
       if (sleepBars) {
         const { points, sessions } = sleepBars;
         const chart = new Chart(element, {
@@ -148,7 +159,7 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
       const datasets = series.map(item => {
         const color = colors[item.source];
         return {
-          data: graphPoints(item, period, bar),
+          data: graphPoints(item, period, bar, dayAxis),
           label: activitySourceLabel(item, copy),
           borderColor: color,
           backgroundColor: color,
@@ -166,6 +177,9 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
       });
       const bounds = datasets.flatMap(dataset => dataset.data.flatMap(point =>
         [point.low, point.high].filter((value): value is number => typeof value === "number")));
+      const timestamps = new Set(datasets.flatMap(dataset => dataset.data.map(point => point.x)));
+      const singleTimestamp = !dayAxis && metric === "heart_rate" && timestamps.size === 1 ? [...timestamps][0] : undefined;
+      const margin = ({ "24h": 12, "7d": 84, "30d": 360, "90d": 1080, all: 720 }[period]) * hour;
       const config: ChartConfiguration = {
         type: bar ? "bar" : "line",
         data: { datasets },
@@ -178,7 +192,7 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
           plugins: {
             legend: { display: false },
             tooltip: { callbacks: {
-              title: items => items.length ? date.format(items[0].parsed.x ?? 0) : "",
+              title: items => items.length ? date.format((items[0].raw as ChartPoint).timestamp ?? items[0].parsed.x ?? 0) : "",
               label: context => {
                 const value = context.parsed.y;
                 const point = context.raw as ChartPoint;
@@ -197,8 +211,16 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
           },
           scales: {
             x: {
-              type: "linear", offset: bar, grid: { display: false },
-              ticks: { color: axis, maxTicksLimit: 5, maxRotation: 0, callback: value => date.format(Number(value)) },
+              type: "linear", offset: dayAxis ? false : bar, grid: { display: Boolean(dayAxis), color: grid },
+              min: dayAxis?.start ?? (singleTimestamp === undefined ? undefined : singleTimestamp - margin),
+              max: dayAxis?.end ?? (singleTimestamp === undefined ? undefined : singleTimestamp + margin),
+              afterBuildTicks: scale => {
+                if (dayAxis) scale.ticks = dayAxis.ticks.map(value => ({ value }));
+              },
+              ticks: {
+                color: axis, maxTicksLimit: 5, maxRotation: 0, autoSkip: !dayAxis,
+                callback: value => dayAxis ? [clock.format(Number(value)), day.format(Number(value))] : date.format(Number(value)),
+              },
             },
             y: {
               beginAtZero: bar,
@@ -214,7 +236,7 @@ export function ActivityChart({ sleepBars, onDay, metric, series, period, timezo
       destroyChart = () => chart.destroy();
     }).catch(() => undefined);
     return () => { cancelled = true; destroyChart?.(); };
-  }, [bar, copy, language, metric, onDay, period, series, sleepBars, theme, timezone, unit]);
+  }, [bar, copy, dayAxis, language, metric, onDay, period, series, sleepBars, theme, timezone, unit]);
   return <canvas ref={canvas} role="img" aria-label={copy.metrics[metric]} />;
 }
 

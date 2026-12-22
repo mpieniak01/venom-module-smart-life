@@ -1517,24 +1517,58 @@ def configured_live_camera(entity_id: str, request: Request) -> CameraLive | Non
     return monitor.live if monitor else None
 
 
-async def powered_camera_live(entity_id: str, request: Request) -> CameraLive:
+async def powered_camera_live(
+    entity_id: str, request: Request, allow_unknown: bool = False,
+) -> CameraLive:
     live = configured_live_camera(entity_id, request)
     if live is None:
         raise HTTPException(404, detail="camera_live_not_configured")
     _, token = load_config()
     async with home_assistant_client(token) as client:
         power, _ = await read_entity(client, entity_id)
-    if power != "on":
+    if power != "on" and not (allow_unknown and power in {"unknown", "unavailable"}):
         raise HTTPException(409, detail="camera_control_unavailable")
     return live
 
 
+@router.get("/camera-previews")
+async def camera_previews(request: Request, response: Response) -> list[dict[str, str | bool]]:
+    """Read shared in-process previews without contacting Home Assistant or devices."""
+    response.headers["Cache-Control"] = "private, no-store"
+    monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
+    return [
+        {"entity_id": entity_id, "active": monitor.live.preview_active}
+        for entity_id, monitor in monitors.items()
+        if monitor.live is not None
+    ]
+
+
 @router.get("/devices/{entity_id}/camera-analysis/live")
-async def camera_live_view(entity_id: EntityId, request: Request) -> StreamingResponse:
-    live = await powered_camera_live(entity_id, request)
-    stream = live.stream()
+async def camera_live_view(
+    entity_id: EntityId, request: Request, existing_only: bool = False,
+) -> StreamingResponse:
+    if existing_only:
+        live = configured_live_camera(entity_id, request)
+        if live is None or not live.preview_active:
+            raise HTTPException(409, detail="camera_preview_inactive")
+        # Check power once when subscribing; never start another camera session.
+        try:
+            live = await powered_camera_live(entity_id, request, True)
+        except HTTPException as exc:
+            if exc.status_code != 502 or exc.detail != "home_assistant_unreachable":
+                raise
+            if not live.preview_active:
+                raise HTTPException(409, detail="camera_preview_inactive") from exc
+        stream = live.stream(existing_only=True)
+    else:
+        # Explicit preview requests may try the configured local stream when HA
+        # cannot establish power state. A reported OFF still prevents opening it.
+        live = await powered_camera_live(entity_id, request, True)
+        stream = live.stream()
     first = await anext(stream, None)
     if first is None:
+        if existing_only:
+            raise HTTPException(409, detail="camera_preview_inactive")
         raise HTTPException(503, detail="camera_stream_unavailable")
 
     async def close_stream() -> None:

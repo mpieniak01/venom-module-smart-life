@@ -161,9 +161,15 @@ class CameraLive:
             return preview
         return None
 
-    async def stream(self) -> AsyncGenerator[bytes, None]:
+    @property
+    def preview_active(self) -> bool:
+        return self._active() is not None
+
+    async def stream(self, *, existing_only: bool = False) -> AsyncGenerator[bytes, None]:
         preview = self._active()
         if preview is None:
+            if existing_only:
+                return
             preview = _Preview()
             task = asyncio.create_task(self._produce(preview))
             task.add_done_callback(lambda _: preview.changed.set())

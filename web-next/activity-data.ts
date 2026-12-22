@@ -1,5 +1,22 @@
 export const activityPeriods = ["24h", "7d", "30d", "90d", "all"] as const;
 export type ActivityPeriod = (typeof activityPeriods)[number];
+export type ActivityDayAxis = { start: number; end: number; ticks: number[] };
+
+export function activityDayAxis(end: number, timezone: string): ActivityDayAxis {
+  const hour = 3_600_000;
+  const minute = 60_000;
+  const start = end - 24 * hour;
+  const clock = new Intl.DateTimeFormat("en-GB", {
+    timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  const marks = new Set(["00:00", "06:00", "12:00", "18:00"]);
+  const ticks: number[] = [];
+  for (let at = Math.ceil(start / minute) * minute; at <= end; at += minute) {
+    if (marks.has(clock.format(at))) ticks.push(at);
+  }
+  return { start, end, ticks };
+}
+
 export type ActivitySource = "archive" | "mi_fitness" | "android" | "health_connect";
 export const activitySourceFilters = ["live", "all", "archive"] as const;
 export type ActivitySourceFilter = (typeof activitySourceFilters)[number];
@@ -26,6 +43,7 @@ export type ActivitySeries = ActivityProvenance & {
   unit: string;
   synced?: boolean;
   points: ActivityPoint[];
+  daily_values?: Record<string, number | null>;
   latest?: { at: string; value: number | null; partial: boolean } | null;
 };
 
@@ -110,7 +128,7 @@ const messages = {
     perMonth: "Według miesięcy", perDay: "Według dni", raw: "Odczyty", perHour: "Według godzin",
     sleepDay: "Dzień snu", lastSession: "Przebieg sesji snu", sleepNight: "Odcinek snu", workoutName: "Aktywność",
     phases: "Fazy snu", score: "Wynik snu", noStages: "Brak danych o fazach.", workouts: "Treningi",
-    periods: { "24h": "24 godziny", "7d": "7 dni", "30d": "30 dni", "90d": "90 dni", all: "Całość" },
+    periods: { "24h": "Ostatnie 24 godziny", "7d": "7 dni", "30d": "30 dni", "90d": "90 dni", all: "Całość" },
     sources: { archive: "Archiwum Mi Fitness", mi_fitness: "Próbka Mi Fitness", android: "Próbka Androida", health_connect: "Health Connect" },
     dailySleep: "Suma dobowa", sleepTotal: "Dzisiaj · sen i drzemki", todayTotal: "Dzisiaj · Health Connect", lastHour: "Ostatnia godzina z danymi",
     dailySource: "Health Connect · Sumy dobowe", liveMiFitness: "Mi Fitness · przez Health Connect",
@@ -139,7 +157,7 @@ const messages = {
     perMonth: "By month", perDay: "By day", raw: "Readings", perHour: "By hour",
     sleepDay: "Sleep day", lastSession: "Sleep session timeline", sleepNight: "Sleep interval", workoutName: "Activity",
     phases: "Sleep stages", score: "Sleep score", noStages: "No sleep stage data.", workouts: "Workouts",
-    periods: { "24h": "24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", all: "All time" },
+    periods: { "24h": "Last 24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", all: "All time" },
     sources: { archive: "Mi Fitness archive", mi_fitness: "Mi Fitness sample", android: "Android sample", health_connect: "Health Connect" },
     dailySleep: "Daily total", sleepTotal: "Today · sleep and naps", todayTotal: "Today · Health Connect", lastHour: "Last hour with data",
     dailySource: "Health Connect · Daily totals", liveMiFitness: "Mi Fitness · via Health Connect",
@@ -168,7 +186,7 @@ const messages = {
     perMonth: "Nach Monat", perDay: "Nach Tag", raw: "Messwerte", perHour: "Nach Stunde",
     sleepDay: "Schlaftag", lastSession: "Verlauf der Schlafsitzung", sleepNight: "Schlafabschnitt", workoutName: "Aktivität",
     phases: "Schlafphasen", score: "Schlafbewertung", noStages: "Keine Schlafphasendaten.", workouts: "Trainingseinheiten",
-    periods: { "24h": "24 Stunden", "7d": "7 Tage", "30d": "30 Tage", "90d": "90 Tage", all: "Gesamter Zeitraum" },
+    periods: { "24h": "Letzte 24 Stunden", "7d": "7 Tage", "30d": "30 Tage", "90d": "90 Tage", all: "Gesamter Zeitraum" },
     sources: { archive: "Mi Fitness-Archiv", mi_fitness: "Mi-Fitness-Stichprobe", android: "Android-Stichprobe", health_connect: "Health Connect" },
     dailySleep: "Tagessumme", sleepTotal: "Heute · Schlaf und Nickerchen", todayTotal: "Heute · Health Connect", lastHour: "Letzte Stunde mit Daten",
     dailySource: "Health Connect · Tagessummen", liveMiFitness: "Mi Fitness · über Health Connect",
@@ -236,6 +254,49 @@ export function selectActivityPeriodSeries(series: ActivitySeries[], period: Act
   if (!livePoints.length) return { series: archive, combined: false };
   if (!archiveOnly.length) return { series: live, combined: false };
   return { series: { ...live, points: [...archiveOnly, ...livePoints] }, combined: true };
+}
+
+// Heart rate is an average of readings, not an additive daily total.
+export function summarizeHeartRate(series: ActivitySeries[], period: ActivityPeriod) {
+  const sources: ActivitySource[] = ["health_connect", "mi_fitness", "android", "archive"];
+  const heartSeries = series.filter(item => item.metric === "heart_rate");
+  // Keep the monthly chart, but merge actual measured days before taking its overall mean.
+  if (period === "all" && heartSeries.every(item => item.daily_values !== undefined)) {
+    const daily = new Map<string, number>();
+    for (const source of sources) {
+      for (const item of heartSeries.filter(item => item.source === source)) {
+        for (const [day, value] of Object.entries(item.daily_values ?? {})) {
+          if (value != null && !daily.has(day)) daily.set(day, value);
+        }
+      }
+    }
+    const sum = [...daily.values()].reduce((total, value) => total + value, 0);
+    return daily.size ? { average: sum / daily.size, coverage: daily.size } : null;
+  }
+  const points = new Map<string, ActivityPoint>();
+  for (const source of sources) {
+    for (const item of heartSeries.filter(item => item.source === source)) {
+      for (const point of item.points) {
+        if (point.value == null) continue;
+        const key = period === "24h" ? String(Date.parse(point.at)) : point.day ?? point.at;
+        const previous = points.get(key);
+        // Prefer live readings for overlapping days. For monthly rollups retain
+        // the source with the greater number of measured days.
+        if (!previous || (period === "all" && (point.coverage_days ?? 1) > (previous.coverage_days ?? 1))) {
+          points.set(key, point);
+        }
+      }
+    }
+  }
+
+  let sum = 0;
+  let coverage = 0;
+  for (const point of points.values()) {
+    const weight = period === "24h" ? 1 : point.coverage_days || 1;
+    sum += point.value! * weight;
+    coverage += weight;
+  }
+  return coverage ? { average: sum / coverage, coverage } : null;
 }
 
 export function activitySourceLabel(item: ActivityProvenance & { metric?: ActivityMetric; synced?: boolean }, copy: ActivityCopy) {

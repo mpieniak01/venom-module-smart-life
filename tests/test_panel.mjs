@@ -10,9 +10,21 @@ const { default: SmartHomePage } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/page.tsx",
 );
 
-const { dailySleepBars, formatValue, selectActivityPeriodSeries, summarizeActivity } = createRequire(import.meta.url)(
+const { activityDayAxis, dailySleepBars, formatValue, selectActivityPeriodSeries, summarizeActivity, summarizeHeartRate } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/activity-data.ts",
 );
+
+test("uses a full 24-hour window and fixed local six-hour marks across midnight", () => {
+  const end = Date.parse("2026-12-22T07:43:00Z");
+  const layout = activityDayAxis(end, "Europe/Warsaw");
+  assert.equal(layout.end - layout.start, 24 * 3_600_000);
+  assert.deepEqual(layout.ticks.map(at => new Date(at).toISOString()), [
+    "2026-12-21T11:00:00.000Z", "2026-12-21T17:00:00.000Z",
+    "2026-12-21T23:00:00.000Z", "2026-12-22T05:00:00.000Z",
+  ]);
+  const summer = activityDayAxis(Date.parse("2026-07-22T07:43:00Z"), "Europe/Warsaw");
+  assert.equal(new Date(summer.ticks[0]).toISOString(), "2026-07-21T10:00:00.000Z");
+});
 
 test("summarizes archive days without counting gaps or averaging months equally", () => {
   const timezone = "Europe/Warsaw";
@@ -58,6 +70,30 @@ test("summarizes combined periods with one value per archive or live day", () =>
   assert.equal(merged.combined, true);
   assert.deepEqual(summarizeActivity(merged.series, "7d", "Europe/Warsaw"), { sum: 2442, average: 1221, days: 2 });
   assert.equal(selectActivityPeriodSeries([archive, live], "24h"), null);
+});
+
+test("heart rate averages sensor readings and avoids counting the same timestamp or day twice", () => {
+  const reading = (at, value, day = null, coverage_days = 0) => ({ at, value, day, coverage_days });
+  const series = (source, points) => ({ source, metric: "heart_rate", points });
+  const live = series("health_connect", [
+    reading("2026-12-03T08:00:00Z", 60), reading("2026-12-03T08:02:00Z", 90),
+  ]);
+  const archive = series("archive", [
+    reading("2026-12-03T08:00:00+00:00", 60), reading("2026-12-03T08:01:00Z", 75),
+  ]);
+  assert.deepEqual(summarizeHeartRate([archive, live], "24h"), { average: 75, coverage: 3 });
+  const dailyLive = series("health_connect", [reading("2026-12-03", 90, "2026-12-03", 1)]);
+  const dailyArchive = series("archive", [
+    reading("2026-12-02", 60, "2026-12-02", 1), reading("2026-12-03", 70, "2026-12-03", 1),
+  ]);
+  assert.deepEqual(summarizeHeartRate([dailyArchive, dailyLive], "7d"), { average: 75, coverage: 2 });
+  const monthlyArchive = { ...dailyArchive, daily_values: { "2026-12-01": 60, "2026-12-02": 60, "2026-12-03": 70 } };
+  const monthlyLive = { ...dailyLive, daily_values: { "2026-12-03": 90, "2026-12-04": 110 } };
+  assert.deepEqual(summarizeHeartRate([monthlyArchive, monthlyLive], "all"), { average: 80, coverage: 4 });
+  assert.deepEqual(summarizeHeartRate([monthlyArchive], "all"), { average: 190 / 3, coverage: 3 });
+  assert.equal(summarizeHeartRate([{ ...monthlyLive, daily_values: {} }], "all"), null);
+  const resting = { ...live, metric: "resting_heart_rate" };
+  assert.equal(summarizeHeartRate([resting], "24h"), null);
 });
 
 test("keeps full metres in period summaries and kilometres in short readings", () => {
@@ -893,6 +929,8 @@ function activityResponse(period, value) {
       { metric: "steps", source: "mi_fitness", unit: "steps", points: [point], latest: point },
       { metric: "heart_rate", source: "health_connect", writer: "mi_fitness", unit: "bpm", points: [point], latest: point },
       { metric: "stress", source: "archive", unit: "score", points: [point], latest: point },
+      { metric: "resting_heart_rate", source: "archive", unit: "bpm",
+        points: [{ ...point, value: 58 }], latest: { ...point, value: 58 } },
       ...(period === "24h" ? [] : [
         { metric: "distance", source: "health_connect", unit: "m", points: [point], latest: point },
         { metric: "active_calories", source: "health_connect", unit: "kcal", points: [point], latest: point },
@@ -955,6 +993,10 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(workouts.getByText("Mi Fitness · przez Health Connect"));
   const heart = within(screen.getByRole("region", { name: "Tętno" }));
   assert.ok(heart.getByText("Mi Fitness · przez Health Connect"));
+  assert.ok(heart.getByText("271 bpm"));
+  assert.ok(heart.getByText(/Średnia okresu · Dni z danymi 1/));
+  assert.equal(heart.queryByText("271 bpm / 271 bpm"), null);
+  assert.equal(screen.queryByRole("region", { name: "Tętno spoczynkowe" }), null);
   const diagnostics = screen.getByRole("region", { name: "Import i diagnostyka" });
   assert.ok(within(diagnostics).getByText("Skąd są dane?"));
   assert.equal(diagnostics.parentElement.lastElementChild, diagnostics);
@@ -970,6 +1012,45 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(await hourly.findByText("271"));
   assert.equal(hourly.queryByText("271 / 271"), null);
   assert.equal(Boolean(screen.queryByRole("region", { name: "Dystans" })), false);
+});
+
+test("uses the same 24-hour axis for sparse pulse readings and hourly activity totals", async t => {
+  t.after(cleanup);
+  const now = Date.now();
+  mockWithoutWeather(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const period = new URL(path, "http://localhost").searchParams.get("period");
+    const payload = await activityResponse(period, 72).json();
+    if (period === "24h") {
+      const reading = (hours, value) => ({ at: new Date(now - hours * 3_600_000).toISOString(),
+        day: null, value, count: 1, partial: false });
+      const steps = reading(16, 123);
+      const pulse = reading(2, 72);
+      payload.series = [
+        { metric: "steps", source: "health_connect", unit: "steps", points: [steps], latest: steps },
+        { metric: "heart_rate", source: "health_connect", unit: "bpm", points: [pulse], latest: pulse },
+      ];
+    }
+    return Response.json(payload);
+  });
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
+  const canvas = async name => await screen.findByRole("img", { name });
+  const stepsCanvas = await canvas("Kroki");
+  const pulseCanvas = await canvas("Tętno");
+  await waitFor(() => {
+    const steps = Chart.getChart(stepsCanvas)?.scales.x;
+    const pulse = Chart.getChart(pulseCanvas)?.scales.x;
+    assert.ok(steps && pulse);
+    assert.equal(steps.max - steps.min, 24 * 3_600_000);
+    assert.equal(steps.min, pulse.min);
+    assert.equal(steps.max, pulse.max);
+    assert.deepEqual(steps.ticks.map(tick => tick.value), pulse.ticks.map(tick => tick.value));
+    assert.deepEqual(steps.ticks.map(tick => tick.value), activityDayAxis(steps.max, "Europe/Warsaw").ticks);
+    assert.ok(steps.ticks.every(tick => ["00:00", "06:00", "12:00", "18:00"].includes(tick.label[0])));
+  });
 });
 
 test("shows today's Health Connect total above the hourly chart for both live filters", async (t) => {
