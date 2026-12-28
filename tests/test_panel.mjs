@@ -10,7 +10,7 @@ const { default: SmartHomePage } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/page.tsx",
 );
 
-const { activityDayAxis, dailySleepBars, formatValue, selectActivityPeriodSeries, summarizeActivity, summarizeHeartRate } = createRequire(import.meta.url)(
+const { activityDayAxis, activityPeriodTotalMetrics, dailySleepBars, formatValue, selectActivityPeriodSeries, summarizeActivity, summarizeHeartRate } = createRequire(import.meta.url)(
   "../../../web-next/optional-modules/venom-module-smart-life/activity-data.ts",
 );
 
@@ -60,6 +60,17 @@ test("summarizes live 7, 30 and 90 day ranges and keeps the 24h reading", () => 
       { sum: 40, average: 20, days: 2 });
   }
   assert.equal(summarizeActivity({ source: "health_connect", metric: "heart_rate", points }, "24h", timezone), null);
+});
+
+test("shows oxygen saturation as an average without a period total", () => {
+  const points = [
+    { day: "2026-12-01", value: 98, coverage_days: 1 },
+    { day: "2026-12-02", value: 96, coverage_days: 1 },
+  ];
+  assert.deepEqual(summarizeActivity({ source: "archive", metric: "spo2", points }, "7d", "Europe/Warsaw"),
+    { sum: 194, average: 97, days: 2 });
+  assert.equal(activityPeriodTotalMetrics.has("spo2"), false);
+  assert.equal(activityPeriodTotalMetrics.has("sleep"), true);
 });
 
 test("summarizes combined periods with one value per archive or live day", () => {
@@ -1004,7 +1015,8 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(workouts.getByText(/1,4 km · 73 kcal/));
 
   const stress = within(await screen.findByRole("region", { name: "Stres" }));
-  assert.ok(stress.getByText("271 / 271"));
+  assert.ok(stress.getByText("271"));
+  assert.ok(stress.getByText(/Średnia okresu · Dni z danymi 1/));
   assert.equal(screen.queryByText("Dodatkowe pomiary"), null);
   fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
   await waitFor(() => assert.equal(requests.at(-1).period, "24h"));

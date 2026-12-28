@@ -209,6 +209,7 @@ export function activityCopy(language: string) {
 export type ActivityCopy = ReturnType<typeof activityCopy>;
 
 export const activityTotalMetrics = new Set<ActivityMetric>(["steps", "distance", "active_calories", "total_calories"]);
+export const activityPeriodTotalMetrics = new Set<ActivityMetric>([...activityTotalMetrics, "sleep"]);
 
 export function summarizeActivity(series: ActivitySeries, period: ActivityPeriod, timezone: string) {
   if (series.source !== "archive" && (period === "24h" || period === "all")) return null;
