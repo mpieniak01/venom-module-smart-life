@@ -190,6 +190,40 @@ def test_spatial_export_rejects_bad_grid_and_ambiguous_rooms():
         spatial_snapshot("vacuum.other", data, created_ms=0)
 
 
+def test_spatial_export_rejects_bad_timestamp_and_invalid_utf8():
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    data = sample_h40_map()
+    for timestamp in (True, -1, 0.1, 2**53, None):
+        with pytest.raises(ValueError, match="Invalid map timestamp"):
+            spatial_snapshot(ROBOT, data, created_ms=timestamp)
+    assert spatial_snapshot(ROBOT, data, created_ms=2**53 - 1)["created_ms"] == 2**53 - 1
+
+    data["room_attrs"][0]["room_name"] = "Pokój"
+    document = spatial_snapshot(ROBOT, data, created_ms=0)
+    assert document["layers"][0]["metadata"]["rooms"][0]["name"] == "Pokój"
+    data["room_attrs"][0]["room_name"] = "\ud800"
+    with pytest.raises(UnicodeEncodeError):
+        spatial_snapshot(ROBOT, data, created_ms=0)
+
+
+def test_spatial_export_rejects_trailing_grid_data_preserving_legacy_read():
+    import base64
+
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import snapshot, spatial_snapshot
+
+    data = sample_h40_map()
+    extra_grid = base64.b64decode(data["map_data"]) + b"extra"
+    data["map_data"] = base64.b64encode(extra_grid).decode("ascii")
+    assert snapshot(data)["width"] == 3
+    with pytest.raises(ValueError):
+        spatial_snapshot(ROBOT, data, created_ms=0)
+
+
 def test_spatial_export_keeps_static_grid_when_route_exceeds_contract(monkeypatch):
     from venom_module_smart_home.xiaomi import maps
 

@@ -14,6 +14,7 @@ from .session import LoginRequired, restore, save
 
 _SPATIAL_MAX_VERTICES = 250_000
 _SPATIAL_MAX_METADATA_BYTES = 64 * 1024
+_SPATIAL_MAX_TIMESTAMP_MS = 2**53 - 1
 
 
 def fetch(entity: str, state: str) -> dict:
@@ -51,13 +52,13 @@ def fetch(entity: str, state: str) -> dict:
         cloud._s.close()
 
 
-def snapshot(data: dict) -> dict:
+def snapshot(data: dict, *, strict_grid: bool = False) -> dict:
     width, height, step = data["width"], data["height"], data["resolution"]
     if not all(type(v) is int and 0 < v <= 2048 for v in (width, height, step)):
         raise ValueError
     stream = zlib.decompressobj()
     grid = stream.decompress(base64.b64decode(data["map_data"], validate=True), width * height + 1)
-    if not stream.eof or len(grid) != width * height:
+    if not stream.eof or len(grid) != width * height or (strict_grid and stream.unused_data):
         raise ValueError
 
     def point(item, prefix=""):
@@ -116,7 +117,9 @@ def spatial_snapshot(entity: str, data: dict, *, created_ms: int) -> dict:
     """Export H40 source coordinates for the versioned Spatial Memory catalog."""
     if not H40_ENTITY.fullmatch(entity):
         raise ValueError("Unsupported map source")
-    plan = snapshot(data)
+    if type(created_ms) is not int or not 0 <= created_ms <= _SPATIAL_MAX_TIMESTAMP_MS:
+        raise ValueError("Invalid map timestamp")
+    plan = snapshot(data, strict_grid=True)
     source_id = "h40-" + hashlib.sha256(entity.encode()).hexdigest()[:16]
     native_map_id = data.get("map_id")
     if type(native_map_id) is int or (
@@ -157,6 +160,9 @@ def spatial_snapshot(entity: str, data: dict, *, created_ms: int) -> dict:
         if room_id in room_keys:
             raise ValueError("Duplicate room identifier")
         room_keys.add(room_id)
+        # Reject malformed Unicode before the HTTP response or catalog import
+        # attempts to encode the private room metadata as UTF-8.
+        room["name"].encode("utf-8")
         rooms.append({
             "id": room_id,
             "grid_id": code,
