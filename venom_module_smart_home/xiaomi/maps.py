@@ -1,5 +1,8 @@
 import base64
+import hashlib
 import json
+import math
+import time
 import zlib
 from urllib.parse import urlparse
 
@@ -8,6 +11,9 @@ import requests
 from ..vacuum_map import H40_ENTITY
 from .decoder import decrypt_xiaomi_json_map
 from .session import LoginRequired, restore, save
+
+_SPATIAL_MAX_VERTICES = 250_000
+_SPATIAL_MAX_METADATA_BYTES = 64 * 1024
 
 
 def fetch(entity: str, state: str) -> dict:
@@ -104,3 +110,153 @@ def snapshot(data: dict) -> dict:
 
 def read_map(entity: str, state: str) -> dict:
     return snapshot(fetch(entity, state))
+
+
+def spatial_snapshot(entity: str, data: dict, *, created_ms: int) -> dict:
+    """Export H40 source coordinates for the versioned Spatial Memory catalog."""
+    if not H40_ENTITY.fullmatch(entity):
+        raise ValueError("Unsupported map source")
+    plan = snapshot(data)
+    source_id = "h40-" + hashlib.sha256(entity.encode()).hexdigest()[:16]
+    native_map_id = data.get("map_id")
+    if type(native_map_id) is int or (
+        isinstance(native_map_id, str) and 0 < len(native_map_id) <= 128
+    ):
+        map_key = hashlib.sha256(str(native_map_id).encode()).hexdigest()[:16]
+        identity = "payload_map_id"
+    else:
+        # A transient Xiaomi object slot does not identify a persistent room or floor.
+        map_key = "current"
+        identity = "unverified_current_slot"
+    map_id = f"{source_id}-{map_key}"
+    frame_id = f"{map_id}-grid"
+    native_origin = [data.get("origin_x"), data.get("origin_y")]
+    if not all(type(v) in (int, float) and math.isfinite(v) for v in native_origin):
+        native_origin = None
+
+    room_ids = {
+        room["grid_id"]: room["room_id"]
+        for room in data.get("map_room_info", [])
+        if type(room["grid_id"]) is int and 3 <= room["grid_id"] <= 63
+    }
+    rooms = []
+    room_codes = set()
+    room_keys = set()
+    for room in plan["rooms"]:
+        code = room["id"]
+        if code in room_codes:
+            raise ValueError("Duplicate room grid code")
+        room_codes.add(code)
+        native_id = room_ids[code]
+        # A vendor room identifier can be stable across revisions; fall back to a grid code.
+        if type(native_id) is int or (isinstance(native_id, str) and 0 < len(native_id) <= 64):
+            room_key = hashlib.sha256(str(native_id).encode()).hexdigest()[:16]
+            room_id = f"{map_id}-room-{room_key}"
+        else:
+            room_id = f"{map_id}-room-grid-{code}"
+        if room_id in room_keys:
+            raise ValueError("Duplicate room identifier")
+        room_keys.add(room_id)
+        rooms.append({
+            "id": room_id,
+            "grid_id": code,
+            "name": room["name"],
+            "center": room["center"],
+        })
+
+    raw_codes = set(base64.b64decode(plan["grid"], validate=True))
+    common = {"source_id": source_id, "frame_id": frame_id, "status": "pending"}
+    layers = [{
+        **common,
+        "layer_id": "grid",
+        "kind": "grid",
+        "width": plan["width"],
+        "height": plan["height"],
+        "origin": [0, 0],
+        "step": 1,
+        # Raw cell codes and room IDs are known; their occupancy semantics are unqualified.
+        "cells": [-1] * (plan["width"] * plan["height"]),
+        "raw_cells_base64": plan["grid"],
+        "legend": {
+            str(code): f"room:{code}" if code in room_codes else "unknown"
+            for code in sorted(raw_codes)
+        },
+        "metadata": {
+            "adapter": "xiaomi.h40",
+            "map_identity": identity,
+            "native_origin": native_origin,
+            "native_resolution": plan["step"],
+            "native_unit": "unknown",
+            "rooms": rooms,
+        },
+    }]
+
+    def add_points(kind: str, points: list, metadata: dict | None = None):
+        if points:
+            layers.append({
+                **common,
+                "layer_id": kind,
+                "kind": "points",
+                "semantic": kind,
+                "vertices": [[x, y, 0] for x, y in points],
+                "metadata": metadata or {},
+            })
+
+    centered_rooms = [room for room in rooms if room["center"] is not None]
+    add_points(
+        "room_centers",
+        [room["center"] for room in centered_rooms],
+        {"room_ids": [room["id"] for room in centered_rooms]},
+    )
+    for name in ("robot", "dock"):
+        if plan[name] is not None:
+            add_points(name, [plan[name]])
+    route_lengths = [len(segment) for segment in plan["route"]]
+    route_count = sum(route_lengths)
+    route_metadata = {"segment_lengths": route_lengths}
+    if route_count > _SPATIAL_MAX_VERTICES or len(
+        json.dumps(route_metadata, separators=(",", ":")).encode()
+    ) > _SPATIAL_MAX_METADATA_BYTES:
+        # Preserve the static map if the optional trajectory exceeds interchange limits.
+        layers[0]["metadata"]["route_status"] = "exceeds_contract_limits"
+        layers[0]["metadata"]["route_point_count"] = route_count
+    else:
+        add_points(
+            "route",
+            [point for segment in plan["route"] for point in segment],
+            route_metadata,
+        )
+
+    document = {
+        "schema_version": 1,
+        "map_id": map_id,
+        "frame": {
+            "id": frame_id,
+            "unit": "cell",
+            "handedness": "unknown",
+            "axes": ["column", "row", "plane_normal"],
+        },
+        "status": "pending",
+        "previous_revision": None,
+        "layers": layers,
+    }
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    revision = hashlib.sha256(canonical.encode()).hexdigest()
+    for layer in layers:
+        layer["source_revision"] = revision
+    document.update({
+        "revision": revision,
+        "created_ms": created_ms,
+        "sources": [{
+            "source_id": source_id,
+            "revision": revision,
+            "session_id": None,
+            "captured_ms": None,
+        }],
+    })
+    return document
+
+
+def read_spatial_map(entity: str, state: str) -> dict:
+    data = fetch(entity, state)
+    return spatial_snapshot(entity, data, created_ms=time.time_ns() // 1_000_000)

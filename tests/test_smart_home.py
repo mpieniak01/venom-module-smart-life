@@ -1420,3 +1420,55 @@ def test_map_route_only_for_configured_robot(smart_home_client, monkeypatch):
     assert client.get(url).status_code == 409
     assert client.get(url).json() == {"detail": "map_fetch_failed"}
     assert not home["commands"]
+
+
+def test_spatial_map_route_reuses_configured_read_and_does_not_expose_upstream_metadata(
+    smart_home_client, monkeypatch
+):
+    import base64
+    import zlib
+
+    from venom_module_smart_home.xiaomi import maps
+    from venom_module_smart_home.xiaomi.session import LoginRequired
+
+    client, home = smart_home_client
+    entity = "vacuum.xiaomi_de_123_ov51gl"
+    url = f"{ROOT}/{entity}/map/spatial"
+    path = smart_home.CONFIG_DIR / "smart-home.json"
+    assert client.get(url).status_code == 404
+    assert client.get(f"{ROOT}/{LIGHT}/map/spatial").status_code == 404
+    path.write_text(path.read_text().replace(VACUUM, entity))
+    assert client.get(url).status_code == 503
+    ref = '{"obj_name":"42/123/0"}'
+    home["detail_states"] = {"sensor.xiaomi_de_123_ov51gl_map_obj_name_p_10_1": {"state": ref}}
+    calls = []
+
+    def fetch(device, state):
+        calls.append((device, state))
+        if len(calls) == 2:
+            raise LoginRequired
+        if len(calls) == 3:
+            raise ValueError("private-url")
+        return {
+            "width": 1,
+            "height": 2,
+            "resolution": 50,
+            "origin_x": -25,
+            "origin_y": 0,
+            "map_data": base64.b64encode(zlib.compress(bytes([0, 4]))).decode(),
+        }
+
+    monkeypatch.setattr(maps, "fetch", fetch)
+    response = client.get(url)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    document = response.json()
+    assert document["schema_version"] == 1 and document["status"] == "pending"
+    assert document["layers"][0]["metadata"]["native_origin"] == [-25, 0]
+    assert document["layers"][0]["cells"] == [-1, -1]
+    assert document["created_ms"] > 0
+    assert ref not in response.text
+    assert calls == [(entity, ref)]
+    assert client.get(url).status_code == 409
+    assert client.get(url).json() == {"detail": "map_fetch_failed"}
+    assert not home["commands"]
