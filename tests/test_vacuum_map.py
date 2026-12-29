@@ -224,6 +224,34 @@ def test_spatial_export_rejects_trailing_grid_data_preserving_legacy_read():
         spatial_snapshot(ROBOT, data, created_ms=0)
 
 
+def test_spatial_export_rejects_points_rounded_outside_grid():
+    from venom_module_smart_home.xiaomi.maps import snapshot, spatial_snapshot
+
+    data = sample_h40_map()
+    data["position"] = dict(x=99.9, y=150)
+    data["pile_y"] = 199.9
+    data["room_attrs"][0]["name_pos_x"] = 99.9
+    data["paths"]["points"] = [
+        dict(x=0, y=150, type=1),
+        dict(x=99.9, y=150, type=1),
+        dict(x=0, y=199.9, type=1),
+        dict(x=-50.1, y=100, type=1),
+        dict(x=-49.9, y=100, type=1),
+    ]
+    legacy = snapshot(data)
+    assert legacy["robot"] == [3, 1]
+    assert legacy["dock"] == [0, 2]
+    assert legacy["rooms"][0]["center"] == [3, 1]
+    assert legacy["route"] == [[[1, 1], [3, 1], [1, 2]], [[0, 0]]]
+
+    export = spatial_snapshot(ROBOT, data, created_ms=0)
+    layers = {layer["layer_id"]: layer for layer in export["layers"]}
+    assert set(layers) == {"grid", "route"}
+    assert layers["grid"]["metadata"]["rooms"][0]["center"] is None
+    assert layers["route"]["vertices"] == [[1, 1, 0], [0, 0, 0]]
+    assert layers["route"]["metadata"]["segment_lengths"] == [1, 1]
+
+
 def test_spatial_export_keeps_static_grid_when_route_exceeds_contract(monkeypatch):
     from venom_module_smart_home.xiaomi import maps
 

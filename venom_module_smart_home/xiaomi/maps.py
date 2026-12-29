@@ -66,7 +66,10 @@ def snapshot(data: dict, *, strict_grid: bool = False) -> dict:
         y = (item[prefix + "y"] - data["origin_y"]) / step
         if not (0 <= x < width and 0 <= y < height):
             return None
-        return [round(x, 2), round(y, 2)]
+        x, y = round(x, 2), round(y, 2)
+        if strict_grid and not (0 <= x < width and 0 <= y < height):
+            return None
+        return [x, y]
 
     rooms = []
     attrs = {item["id"]: item for item in data.get("room_attrs", [])}
