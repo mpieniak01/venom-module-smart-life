@@ -59,16 +59,12 @@ def test_optional_map_failures_do_not_block_details():
     assert not details.vacuum_map.map_reference
 
 
-def test_grid_world_coordinates_and_route_segments():
+def sample_h40_map():
     import base64
     import zlib
 
-    import pytest
-
-    from venom_module_smart_home.xiaomi.maps import snapshot
-
     grid = bytes([4, 4, 0, 255, 4, 1])
-    data = dict(
+    return dict(
         width=3,
         height=2,
         resolution=50,
@@ -90,6 +86,17 @@ def test_grid_world_coordinates_and_route_segments():
             ]
         ),
     )
+
+
+def test_grid_world_coordinates_and_route_segments():
+    import base64
+
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import snapshot
+
+    grid = bytes([4, 4, 0, 255, 4, 1])
+    data = sample_h40_map()
     result = snapshot(data)
     assert base64.b64decode(result["grid"]) == grid
     assert result["rooms"] == [dict(id=4, name="A", center=[1, 1])]
@@ -99,6 +106,174 @@ def test_grid_world_coordinates_and_route_segments():
         snapshot(dict(data, width=2))
     with pytest.raises(ValueError):
         snapshot(dict(data, resolution=0))
+
+
+def test_spatial_export_retains_source_codes_and_unqualified_geometry():
+    import base64
+
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    document = spatial_snapshot(ROBOT, sample_h40_map(), created_ms=1234)
+    assert document["schema_version"] == 1
+    assert document["created_ms"] == 1234
+    assert document["status"] == "pending"
+    assert document["previous_revision"] is None
+    assert document["frame"]["unit"] == "cell"
+    assert document["frame"]["handedness"] == "unknown"
+    assert document["frame"]["axes"] == ["column", "row", "plane_normal"]
+    source = document["sources"][0]
+    assert source["captured_ms"] is None and source["session_id"] is None
+    assert source["revision"] == document["revision"]
+    assert source["source_id"].startswith("h40-")
+    assert ROBOT not in json.dumps(document)
+
+    layers = {layer["layer_id"]: layer for layer in document["layers"]}
+    for layer in layers.values():
+        assert layer["source_revision"] == source["revision"]
+        assert layer["source_id"] == source["source_id"]
+        assert layer["frame_id"] == document["frame"]["id"]
+        assert layer["status"] == "pending"
+    grid = layers["grid"]
+    assert grid["kind"] == "grid"
+    assert grid["width"] == 3 and grid["height"] == 2
+    assert grid["origin"] == [0, 0] and grid["step"] == 1
+    assert grid["cells"] == [-1] * 6
+    assert base64.b64decode(grid["raw_cells_base64"]) == bytes([4, 4, 0, 255, 4, 1])
+    assert grid["legend"] == {"0": "unknown", "1": "unknown", "4": "room:4", "255": "unknown"}
+    metadata = grid["metadata"]
+    assert metadata["native_origin"] == [-50, 100]
+    assert metadata["native_resolution"] == 50 and metadata["native_unit"] == "unknown"
+    assert metadata["map_identity"] == "unverified_current_slot"
+    room, = metadata["rooms"]
+    assert room["grid_id"] == 4 and room["name"] == "A" and room["center"] == [1, 1]
+    assert layers["room_centers"]["vertices"] == [[1, 1, 0]]
+    assert layers["room_centers"]["metadata"]["room_ids"] == [room["id"]]
+    assert layers["robot"]["vertices"] == [[2, 1, 0]]
+    assert layers["dock"]["vertices"] == [[0, 0, 0]]
+    assert layers["route"]["vertices"] == [[0, 0, 0], [1, 1, 0], [2, 1, 0]]
+    assert layers["route"]["metadata"]["segment_lengths"] == [2, 1]
+
+
+def test_spatial_export_versions_follow_content_and_source_map_id():
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    data = dict(sample_h40_map(), map_id=11, obj_name="account/device/signed-url")
+    first = spatial_snapshot(ROBOT, data, created_ms=1000)
+    again = spatial_snapshot(ROBOT, data, created_ms=2000)
+    assert again == dict(first, created_ms=2000)
+    assert first["layers"][0]["metadata"]["map_identity"] == "payload_map_id"
+    assert data["obj_name"] not in json.dumps(first)
+    changed = spatial_snapshot(ROBOT, dict(data, resolution=25), created_ms=1000)
+    assert changed["map_id"] == first["map_id"]
+    assert changed["revision"] != first["revision"]
+    new_map = spatial_snapshot(ROBOT, dict(data, map_id=12), created_ms=1000)
+    assert new_map["map_id"] != first["map_id"]
+    assert new_map["revision"] != first["revision"]
+    assert new_map["sources"][0]["source_id"] == first["sources"][0]["source_id"]
+
+
+def test_spatial_export_rejects_bad_grid_and_ambiguous_rooms():
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    data = sample_h40_map()
+    for invalid in (
+        dict(data, width=2),
+        dict(data, resolution=0),
+        dict(data, map_room_info=data["map_room_info"] * 2),
+        dict(data, map_room_info=[{"grid_id": i, "room_id": 9} for i in (4, 5)]),
+    ):
+        with pytest.raises(ValueError):
+            spatial_snapshot(ROBOT, invalid, created_ms=0)
+    with pytest.raises(ValueError):
+        spatial_snapshot("vacuum.other", data, created_ms=0)
+
+
+def test_spatial_export_rejects_bad_timestamp_and_invalid_utf8():
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    data = sample_h40_map()
+    for timestamp in (True, -1, 0.1, 2**53, None):
+        with pytest.raises(ValueError, match="Invalid map timestamp"):
+            spatial_snapshot(ROBOT, data, created_ms=timestamp)
+    assert spatial_snapshot(ROBOT, data, created_ms=2**53 - 1)["created_ms"] == 2**53 - 1
+
+    data["room_attrs"][0]["room_name"] = "Pokój"
+    document = spatial_snapshot(ROBOT, data, created_ms=0)
+    assert document["layers"][0]["metadata"]["rooms"][0]["name"] == "Pokój"
+    data["room_attrs"][0]["room_name"] = "\ud800"
+    with pytest.raises(UnicodeEncodeError):
+        spatial_snapshot(ROBOT, data, created_ms=0)
+
+
+def test_spatial_export_rejects_trailing_grid_data_preserving_legacy_read():
+    import base64
+
+    import pytest
+
+    from venom_module_smart_home.xiaomi.maps import snapshot, spatial_snapshot
+
+    data = sample_h40_map()
+    extra_grid = base64.b64decode(data["map_data"]) + b"extra"
+    data["map_data"] = base64.b64encode(extra_grid).decode("ascii")
+    assert snapshot(data)["width"] == 3
+    with pytest.raises(ValueError):
+        spatial_snapshot(ROBOT, data, created_ms=0)
+
+
+def test_spatial_export_rejects_points_rounded_outside_grid():
+    from venom_module_smart_home.xiaomi.maps import snapshot, spatial_snapshot
+
+    data = sample_h40_map()
+    data["position"] = dict(x=99.9, y=150)
+    data["pile_y"] = 199.9
+    data["room_attrs"][0]["name_pos_x"] = 99.9
+    data["paths"]["points"] = [
+        dict(x=0, y=150, type=1),
+        dict(x=99.9, y=150, type=1),
+        dict(x=0, y=199.9, type=1),
+        dict(x=-50.1, y=100, type=1),
+        dict(x=-49.9, y=100, type=1),
+    ]
+    legacy = snapshot(data)
+    assert legacy["robot"] == [3, 1]
+    assert legacy["dock"] == [0, 2]
+    assert legacy["rooms"][0]["center"] == [3, 1]
+    assert legacy["route"] == [[[1, 1], [3, 1], [1, 2]], [[0, 0]]]
+
+    export = spatial_snapshot(ROBOT, data, created_ms=0)
+    layers = {layer["layer_id"]: layer for layer in export["layers"]}
+    assert set(layers) == {"grid", "route"}
+    assert layers["grid"]["metadata"]["rooms"][0]["center"] is None
+    assert layers["route"]["vertices"] == [[1, 1, 0], [0, 0, 0]]
+    assert layers["route"]["metadata"]["segment_lengths"] == [1, 1]
+
+
+def test_spatial_export_keeps_static_grid_when_route_exceeds_contract(monkeypatch):
+    from venom_module_smart_home.xiaomi import maps
+
+    data = sample_h40_map()
+    monkeypatch.setattr(maps, "_SPATIAL_MAX_VERTICES", 2)
+    document = maps.spatial_snapshot(ROBOT, data, created_ms=123)
+    layers = {layer["layer_id"]: layer for layer in document["layers"]}
+    assert "route" not in layers
+    assert layers["grid"]["metadata"]["route_status"] == "exceeds_contract_limits"
+    assert layers["grid"]["metadata"]["route_point_count"] == 3
+
+
+def test_spatial_export_without_pose_or_native_origin():
+    from venom_module_smart_home.xiaomi.maps import spatial_snapshot
+
+    data = sample_h40_map()
+    for key in ("origin_x", "origin_y", "have_pile", "position", "map_room_info", "paths"):
+        del data[key]
+    document = spatial_snapshot(ROBOT, data, created_ms=0)
+    grid, = document["layers"]
+    assert grid["metadata"]["native_origin"] is None
+    assert grid["metadata"]["rooms"] == []
 
 
 def test_restore_and_renew_session_only_when_needed(tmp_path, monkeypatch):

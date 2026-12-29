@@ -796,6 +796,15 @@ async def list_devices(response: Response) -> list[DeviceState]:
 
 @router.get("/devices/{entity_id}/map")
 async def vacuum_plan(entity_id: EntityId, response: Response) -> dict:
+    return await _vacuum_map(entity_id, response, spatial=False)
+
+
+@router.get("/devices/{entity_id}/map/spatial")
+async def vacuum_spatial_plan(entity_id: EntityId, response: Response) -> dict:
+    return await _vacuum_map(entity_id, response, spatial=True)
+
+
+async def _vacuum_map(entity_id: EntityId, response: Response, *, spatial: bool) -> dict:
     config, token = load_config()
     device = configured_device(config, entity_id)
     sensors = map_sensors(device.entity_id)
@@ -807,12 +816,13 @@ async def vacuum_plan(entity_id: EntityId, response: Response) -> dict:
     if not state or state in {"unknown", "unavailable"}:
         raise HTTPException(503, detail="map_reference_missing")
     try:
-        from ..xiaomi.maps import read_map
+        from ..xiaomi.maps import read_map, read_spatial_map
         from ..xiaomi.session import LoginRequired
     except ImportError:
         raise HTTPException(503, detail="map_dependency_missing") from None
     try:
-        return await asyncio.to_thread(read_map, device.entity_id, state)
+        reader = read_spatial_map if spatial else read_map
+        return await asyncio.to_thread(reader, device.entity_id, state)
     except LoginRequired:
         raise HTTPException(409, detail="xiaomi_login_required") from None
     except Exception:
