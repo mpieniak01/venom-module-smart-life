@@ -2,10 +2,13 @@ from asyncio import run
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from sqlite3 import Row
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from venom_module_smart_home.activity_insights import _habits
 from venom_module_smart_home.activity_store import (
     ActivityRecord,
     activity_data,
@@ -427,3 +430,46 @@ def test_sleep_overlap_excludes_awake_prefix(tmp_path):
     write(path, first, second, replace(second, source="mi_fitness"))
     data = activity_data(path, "24h", "Europe/Warsaw", instant("2026-12-04T10:00"))
     assert data["today_totals"]["sleep"]["value"] == 170
+
+
+def test_device_daily_movement_supersedes_health_connect_without_adding_samples(tmp_path):
+    path = tmp_path / "activity.sqlite3"
+    now = instant("2026-12-29T19:00")
+    revision = int(instant("2026-12-29T18:55").timestamp())
+    write(
+        path,
+        record("steps", "archive", "2026-12-28T00:00", 5088, day="2026-12-28",
+               details={"source_updated": revision}),
+        record("steps", "archive", "2026-12-29T00:00", 3748, day="2026-12-29",
+               details={"source_updated": revision, "partial": True,
+                        "provenance": "user_confirmed_device_reading"}),
+        record("steps", "health_connect", "2026-12-28T00:00", 5049, day="2026-12-28"),
+        record("steps", "health_connect", "2026-12-29T00:00", 11975, day="2026-12-29"),
+        record("steps", "health_connect", "2026-12-29T06:00", 8917,
+               end="2026-12-29T06:30"),
+        record("steps", "android", "2026-12-29T15:00", 112),
+        record("distance", "archive", "2026-12-29T00:00", 1500, day="2026-12-29",
+               details={"source_updated": revision}),
+        record("distance", "health_connect", "2026-12-29T00:00", 70.3, day="2026-12-29"),
+        record("distance", "archive", "2026-12-27T00:00", 10, day="2026-12-27",
+               details={"source_updated": int(instant("2026-12-27T00:30").timestamp())}),
+        record("distance", "health_connect", "2026-12-27T00:00", 1000, day="2026-12-27"),
+    )
+    data = activity_data(path, "7d", "Europe/Warsaw", now)
+    assert by_series(data, "steps", "health_connect")["latest"]["value"] == 11975
+    assert "Kroki: 8 836" in summarize_activity(data)
+    assert "Dystans: 2,50 km" in summarize_activity(data)
+    monthly = activity_data(path, "all", "Europe/Warsaw", now)
+    steps = [s for s in monthly["movement_series"] if s["metric"] == "steps"]
+    assert sum(s["latest"]["value"] for s in steps) == 8836
+    today = activity_data(path, "24h", "Europe/Warsaw", now)
+    assert today["today_totals"]["steps"]["value"] == 11975
+    assert today["movement_today_totals"]["steps"]["value"] == 3748
+    later = activity_data(path, "7d", "Europe/Warsaw", instant("2026-12-30T12:00"))
+    assert "Kroki: 8 836" in summarize_activity(later)
+    assert next(s for s in later["movement_series"] if s["metric"] == "steps")["latest"]["partial"]
+    with open_store(path) as connection:
+        connection.row_factory = Row
+        habits = _habits(connection, instant("2026-12-30T12:00"), ZoneInfo("Europe/Warsaw"))
+    assert habits["average"] == 5088
+    assert habits["days"] == 1

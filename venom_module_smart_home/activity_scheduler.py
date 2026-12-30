@@ -14,7 +14,7 @@ from venom_core.core.module_data_policy import (
 )
 
 from .activity_insights import import_screen
-from .activity_phone import import_phone
+from .activity_phone import import_movement_reports, import_phone
 from .activity_pilot import import_inbox, import_pilot
 from .api.activity import activity_enabled
 
@@ -77,10 +77,17 @@ async def collect():
     if proc.returncode or not 0 < len(raw) <= 24_000_000:
         raise ValueError("Reader unavailable")
     data = json.loads(raw)
-    for key, limit in (("pilot", 8_000_000), ("screen", 2_000_000), ("phone", 2_000_000)):
+    for key, limit in (
+        ("pilot", 8_000_000), ("screen", 2_000_000), ("phone", 2_000_000)
+    ):
         value = data[key]
         if value is not None and (not isinstance(value, str) or len(value) > limit):
             raise ValueError("Invalid reader output")
+    movement = data.get("movement")
+    if movement is not None and (not isinstance(movement, str) or len(movement) > 1_000_000):
+        log.warning("Invalid Mi Fitness movement report output")
+        data["movement"] = None
+        data["movement_error"] = True
     return data
 
 
@@ -107,10 +114,19 @@ def apply_snapshot(path, data):
             inbox = "ok"
         except Exception:
             inbox = "error"
+    movement = {}
+    if data.get("movement_error"):
+        movement["movement_reports"] = "error"
+    elif data.get("movement"):
+        try:
+            movement["movement_reports"] = import_movement_reports(path, data["movement"])
+        except Exception:
+            log.warning("Mi Fitness movement report import failed")
+            movement["movement_reports"] = "error"
     if not data["phone"]:
         raise ValueError("Missing Mi Fitness records")
     counts = import_phone(path, data["phone"], transport="wifi")
-    return dict(counts, pilot=pilot, inbox=inbox, screen=screen)
+    return dict(counts, pilot=pilot, inbox=inbox, screen=screen, **movement)
 
 
 def report(path, state, counts=None):

@@ -47,7 +47,7 @@ export type ActivitySeries = ActivityProvenance & {
   latest?: { at: string; value: number | null; partial: boolean } | null;
 };
 
-export type ActivityTotal = { value: number; unit: string; at: string | null };
+export type ActivityTotal = { value: number; unit: string; at: string | null; source?: ActivitySource };
 
 export type SleepStage = { start: string; end: string; stage: string };
 
@@ -100,6 +100,8 @@ export type ActivityData = {
   last_synced_at?: string | null;
   series: ActivitySeries[];
   today_totals?: Partial<Record<ActivityMetric, ActivityTotal>>;
+  movement_today_totals?: Partial<Record<ActivityMetric, ActivityTotal>>;
+  movement_series?: ActivitySeries[];
   sleep_sessions: SleepSession[];
   workouts: (ActivityProvenance & {
     start: string;
@@ -124,13 +126,13 @@ const messages = {
     denied: "Ten adres panelu nie ma dostępu do danych aktywności.",
     filterSource: "Źródło aktywności", sourceFilters: { live: "Bieżące", all: "Wszystkie", archive: "Archiwum" },
     details: "Pokaż dane", time: "Czas", source: "Źródło", value: "Wartość", noValue: "Brak pomiaru",
-    partial: "Niepełny okres", coverage: "Dni z danymi", combinedSources: "Archiwum i dane bieżące", periodTotal: "Suma okresu", periodAverage: "Średnia okresu", daySamples: "Liczba próbek",
+    partial: "Niepełny okres", coverage: "Dni z danymi", combinedSources: "Archiwum i dane bieżące", combinedLiveSources: "Połączone źródła", periodTotal: "Suma okresu", periodAverage: "Średnia okresu", daySamples: "Liczba próbek",
     perMonth: "Według miesięcy", perDay: "Według dni", raw: "Odczyty", perHour: "Według godzin",
     sleepDay: "Dzień snu", lastSession: "Przebieg sesji snu", sleepNight: "Odcinek snu", workoutName: "Aktywność",
     phases: "Fazy snu", score: "Wynik snu", noStages: "Brak danych o fazach.", workouts: "Treningi",
     periods: { "24h": "Ostatnie 24 godziny", "7d": "7 dni", "30d": "30 dni", "90d": "90 dni", all: "Całość" },
     sources: { archive: "Archiwum Mi Fitness", mi_fitness: "Próbka Mi Fitness", android: "Próbka Androida", health_connect: "Health Connect" },
-    dailySleep: "Suma dobowa", sleepTotal: "Dzisiaj · sen i drzemki", todayTotal: "Dzisiaj · Health Connect", lastHour: "Ostatnia godzina z danymi",
+    dailySleep: "Suma dobowa", sleepTotal: "Dzisiaj · sen i drzemki", todayTotal: "Dzisiaj · Health Connect", todayDevice: "Dzisiaj · raport Mi Fitness", movementWarning: "Health Connect i próbki telefonu mogą różnić się od raportu Mi Fitness.", lastHour: "Ostatnia godzina z danymi",
     dailySource: "Health Connect · Sumy dobowe", liveMiFitness: "Mi Fitness · przez Health Connect",
     diagnostics: "Import i diagnostyka",
     sourceHelp: "Skąd są dane?",
@@ -153,13 +155,13 @@ const messages = {
     denied: "This panel address cannot access activity data.",
     filterSource: "Activity source", sourceFilters: { live: "Live", all: "All sources", archive: "Archive" },
     details: "Show data", time: "Time", source: "Source", value: "Value", noValue: "No measurement",
-    partial: "Partial period", coverage: "Days with data", combinedSources: "Archive and live data", periodTotal: "Period total", periodAverage: "Period average", daySamples: "Sample count",
+    partial: "Partial period", coverage: "Days with data", combinedSources: "Archive and live data", combinedLiveSources: "Combined sources", periodTotal: "Period total", periodAverage: "Period average", daySamples: "Sample count",
     perMonth: "By month", perDay: "By day", raw: "Readings", perHour: "By hour",
     sleepDay: "Sleep day", lastSession: "Sleep session timeline", sleepNight: "Sleep interval", workoutName: "Activity",
     phases: "Sleep stages", score: "Sleep score", noStages: "No sleep stage data.", workouts: "Workouts",
     periods: { "24h": "Last 24 hours", "7d": "7 days", "30d": "30 days", "90d": "90 days", all: "All time" },
     sources: { archive: "Mi Fitness archive", mi_fitness: "Mi Fitness sample", android: "Android sample", health_connect: "Health Connect" },
-    dailySleep: "Daily total", sleepTotal: "Today · sleep and naps", todayTotal: "Today · Health Connect", lastHour: "Last hour with data",
+    dailySleep: "Daily total", sleepTotal: "Today · sleep and naps", todayTotal: "Today · Health Connect", todayDevice: "Today · Mi Fitness report", movementWarning: "Health Connect and phone samples may differ from the Mi Fitness report.", lastHour: "Last hour with data",
     dailySource: "Health Connect · Daily totals", liveMiFitness: "Mi Fitness · via Health Connect",
     diagnostics: "Import and diagnostics",
     sourceHelp: "Where does the data come from?",
@@ -182,13 +184,13 @@ const messages = {
     denied: "Diese Panel-Adresse hat keinen Zugriff auf die Aktivitätsdaten.",
     filterSource: "Aktivitätsquelle", sourceFilters: { live: "Aktuell", all: "Alle Quellen", archive: "Archiv" },
     details: "Daten anzeigen", time: "Zeit", source: "Quelle", value: "Wert", noValue: "Keine Messung",
-    partial: "Unvollständiger Zeitraum", coverage: "Tage mit Daten", combinedSources: "Archiv und aktuelle Daten", periodTotal: "Summe im Zeitraum", periodAverage: "Durchschnitt im Zeitraum", daySamples: "Anzahl der Messungen",
+    partial: "Unvollständiger Zeitraum", coverage: "Tage mit Daten", combinedSources: "Archiv und aktuelle Daten", combinedLiveSources: "Kombinierte Quellen", periodTotal: "Summe im Zeitraum", periodAverage: "Durchschnitt im Zeitraum", daySamples: "Anzahl der Messungen",
     perMonth: "Nach Monat", perDay: "Nach Tag", raw: "Messwerte", perHour: "Nach Stunde",
     sleepDay: "Schlaftag", lastSession: "Verlauf der Schlafsitzung", sleepNight: "Schlafabschnitt", workoutName: "Aktivität",
     phases: "Schlafphasen", score: "Schlafbewertung", noStages: "Keine Schlafphasendaten.", workouts: "Trainingseinheiten",
     periods: { "24h": "Letzte 24 Stunden", "7d": "7 Tage", "30d": "30 Tage", "90d": "90 Tage", all: "Gesamter Zeitraum" },
     sources: { archive: "Mi Fitness-Archiv", mi_fitness: "Mi-Fitness-Stichprobe", android: "Android-Stichprobe", health_connect: "Health Connect" },
-    dailySleep: "Tagessumme", sleepTotal: "Heute · Schlaf und Nickerchen", todayTotal: "Heute · Health Connect", lastHour: "Letzte Stunde mit Daten",
+    dailySleep: "Tagessumme", sleepTotal: "Heute · Schlaf und Nickerchen", todayTotal: "Heute · Health Connect", todayDevice: "Heute · Mi Fitness-Bericht", movementWarning: "Health Connect und Telefonmesswerte können vom Mi Fitness-Bericht abweichen.", lastHour: "Letzte Stunde mit Daten",
     dailySource: "Health Connect · Tagessummen", liveMiFitness: "Mi Fitness · über Health Connect",
     diagnostics: "Import und Diagnose",
     sourceHelp: "Woher kommen die Daten?",
@@ -209,10 +211,11 @@ export function activityCopy(language: string) {
 export type ActivityCopy = ReturnType<typeof activityCopy>;
 
 export const activityTotalMetrics = new Set<ActivityMetric>(["steps", "distance", "active_calories", "total_calories"]);
+export const activityMovementMetrics = new Set<ActivityMetric>(["steps", "distance"]);
 export const activityPeriodTotalMetrics = new Set<ActivityMetric>([...activityTotalMetrics, "sleep"]);
 
 export function summarizeActivity(series: ActivitySeries, period: ActivityPeriod, timezone: string) {
-  if (series.source !== "archive" && (period === "24h" || period === "all")) return null;
+  if (series.source !== "archive" && (period === "24h" || (period === "all" && !activityMovementMetrics.has(series.metric)))) return null;
 
   const isTotal = activityTotalMetrics.has(series.metric);
   const localDay = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "short" });
@@ -241,8 +244,17 @@ export function summarizeActivity(series: ActivitySeries, period: ActivityPeriod
   return days ? { sum, average: sum / days, days } : null;
 }
 
-export function selectActivityPeriodSeries(series: ActivitySeries[], period: ActivityPeriod) {
-  if (period === "24h" || period === "all") return null;
+export function selectActivityPeriodSeries(series: ActivitySeries[], period: ActivityPeriod, selectedMovement = false) {
+  if (period === "24h") return null;
+  if (selectedMovement && series.length) {
+    // The backend already selected one source per event day before monthly rollup.
+    return {
+      series: { ...series[0], points: series.flatMap(item => item.points) },
+      combined: series.length > 1,
+      combinedLiveOnly: series.length > 1 && !series.some(item => item.source === "archive"),
+    };
+  }
+  if (period === "all") return null;
   const archive = series.find(item => item.source === "archive");
   const live = series.find(item => item.source === "health_connect");
   if (!live) return archive ? { series: archive, combined: false } : null;
