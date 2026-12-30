@@ -52,12 +52,13 @@ export function useRobotControls(request: Request, enabled: boolean, revision: n
         const state = parseRobotControl(source, data);
         if (!state) throw Error("status");
         if (!controller.signal.aborted && version === versions.current[source] && !mutation.current[source]) setStates(previous => ({ ...previous, [source]: state }));
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted || version !== versions.current[source] || mutation.current[source]) return;
-        // An older installation need not expose power controls. Avoid repeated unsuccessful requests.
+        // Only a confirmed missing endpoint suppresses later reads.
+        if (error instanceof Error && "status" in error && error.status === 404) unsupported.add(source);
         setStates(previous => {
           const old = previous[source];
-          if (!old) { unsupported.add(source); return previous; }
+          if (!old) return previous;
           return { ...previous, [source]: { ...old, available: null, enabled: null, streaming: false, controllable: false, reason: "status_stale" } };
         });
       }

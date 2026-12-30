@@ -6,7 +6,7 @@ import { RobotCameraControls, useRobotControls, type RobotControl, type RobotCon
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
-  if (!response.ok) throw Error("status");
+  if (!response.ok) throw Object.assign(Error("status"), { status: response.status });
   return response.json();
 }
 export function useRobotCameras(enabled: boolean, revision: number) {

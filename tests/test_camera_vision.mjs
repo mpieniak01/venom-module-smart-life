@@ -313,8 +313,12 @@ test("Quest displays only shared provider frames and removes them on STOP, permi
   await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "next" }) }));
   assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
   const staleMessage = socket.onmessage;
-  response = () => new Response(null, { status: 403 });
-  await act(async () => fireEvent.click(screen.getByText("Refresh")));
+  finishRead = undefined;
+  response = () => new Promise(resolve => { finishRead = resolve; });
+  fireEvent.click(screen.getByText("Refresh"));
+  await waitFor(() => assert.ok(finishRead));
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "newer" }) }));
+  await act(async () => finishRead(new Response(null, { status: 403 })));
   assert.equal(screen.queryByRole("article", { name: "Quest 3" }), null);
   assert.equal(socket.closed, true);
   await act(async () => staleMessage({ data: JSON.stringify(live) }));
@@ -546,4 +550,34 @@ test("Robot controls use confirmed provider state and do not start a preview on 
   assert.deepEqual(commands, [{ key: "camera", enabled: false, reservation_generation: 7 }]);
   assert.equal(camera.checked, false);
   assert.equal(tile.querySelectorAll("img").length, 0);
+});
+
+
+test("a failed initial WebSocket handshake preserves the HTTP camera snapshot", async t => {
+  const oldSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  t.after(() => {
+    cleanup();
+    if (oldSocket) Object.defineProperty(globalThis, "WebSocket", oldSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+  const sockets = [];
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class {
+    constructor() { sockets.push(this); }
+    close() { this.closed = true; }
+  } });
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    source_id: "quest", available: true, enabled: true, streaming: true,
+    reason: "live", frame_age_seconds: 0.1, session_id: "operator-session",
+  }));
+  function Harness() {
+    const feed = useQuestCamera(true);
+    return createElement(QuestCamera, { state: feed.state, language: "en" });
+  }
+  render(createElement(Harness));
+  const card = await screen.findByRole("article", { name: "Quest 3" });
+  const image = card.querySelector("img");
+  assert.ok(image);
+  const socket = await waitFor(() => { assert.ok(sockets[0]?.onerror); return sockets[0]; });
+  act(() => socket.onerror());
+  assert.equal(card.querySelector("img"), image);
 });

@@ -215,7 +215,7 @@ export function UsbCameras({ language, pc }: { language: Language; pc: ReturnTyp
         return <UsbCamera key={camera.deviceId} deviceId={camera.deviceId} name={name}
           language={language} refresh={refresh} />;
       })}
-      {pc.unlabeled && (pc.managed.state || pc.managed.denied) && error !== "unavailable" && <Button type="button" size="sm" variant="outline"
+      {pc.unlabeled && (pc.managed.state !== null || pc.managed.denied) && error !== "unavailable" && <Button type="button" size="sm" variant="outline"
         disabled={detecting} onClick={() => void pc.grantBrowserAccess()}>{t.browserAccess}</Button>}
       {!cameras.length && !pc.managed.state && !pc.managed.denied && error !== "unavailable" && (
         <div className="px-1">

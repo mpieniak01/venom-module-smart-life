@@ -139,7 +139,7 @@ export function CameraInventory({ language, devices, pc, states, offline, wifiSt
       className="glass-panel scroll-mt-6 space-y-3 rounded-2xl p-3 sm:p-5">
       <header className={row}>
         <h2 id="smart-life-camera-inventory-title" className="font-semibold text-theme-primary">{t.title}</h2>
-        {pc.unlabeled && (pc.managed.state || pc.managed.denied) && pc.error !== "unavailable" && <Button type="button" size="sm" variant="outline"
+        {pc.unlabeled && (pc.managed.state !== null || pc.managed.denied) && pc.error !== "unavailable" && <Button type="button" size="sm" variant="outline"
           disabled={pc.detecting} onClick={() => void pc.grantBrowserAccess()}>{t.browserAccess}</Button>}
         {pc.error !== "unavailable" && <Button type="button" size="sm" variant="outline" disabled={pc.detecting}
           onClick={() => void pc.detect()}>{pc.detecting ? t.checking : t.detect}</Button>}

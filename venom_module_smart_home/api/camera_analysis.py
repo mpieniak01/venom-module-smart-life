@@ -235,12 +235,17 @@ class CameraMonitor:
     async def update(
         self, client: httpx.AsyncClient, armed_at: datetime, *, background: bool = False,
     ) -> None:
-        revision = self.power_revision
-        power, event = await asyncio.gather(
-            self.read_state(client, self.camera_entity),
-            self.read_state(client, self.config.event_entity_id),
-        )
-        if not await self.observe_power(power.get("state"), revision) or self.power_state != "on":
+        for _ in range(3):
+            revision = self.power_revision
+            power, event = await asyncio.gather(
+                self.read_state(client, self.camera_entity),
+                self.read_state(client, self.config.event_entity_id),
+            )
+            if await self.observe_power(power.get("state"), revision):
+                break
+        else:
+            return
+        if self.power_state != "on":
             return
         event_type = event.get("attributes", {}).get("event_type")
         if event_type != "Key Area Human":

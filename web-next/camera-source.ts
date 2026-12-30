@@ -15,6 +15,8 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
   parse: (value: unknown) => T | null, clearOnDisconnect = false) {
   const [state, setState] = useState<T | null>();
   const revision = useRef(0);
+  const httpRevision = useRef(0);
+  const lastHttpResult = useRef(0);
   const [denied, setDenied] = useState(false);
   const [fresh, setFresh] = useState(false);
   const socketCurrent = useRef(false);
@@ -26,24 +28,28 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
     setFresh(value !== null);
   }, []);
   const refresh = useCallback(async (discover = false) => {
-    const request = ++revision.current;
+    const request = ++httpRevision.current;
+    const snapshot = revision.current;
     try {
       const response = await fetch(endpoint + (discover ? "?refresh=true" : ""), { cache: "no-store", signal: AbortSignal.timeout(6000) });
       const unauthorized = response.status === 401 || response.status === 403;
       const value = response.ok ? parse(await response.json()) : response.status === 404 || unauthorized ? null : undefined;
-      if (request !== revision.current) return undefined;
+      if (request < lastHttpResult.current) return undefined;
       if (value !== undefined) {
+        lastHttpResult.current = request;
+        // Authorization is independent of the order of WebSocket snapshots.
         permissionDenied.current = unauthorized;
         setDenied(unauthorized);
+        if (!unauthorized && snapshot !== revision.current) return undefined;
         setState(value);
         setFresh(value !== null);
         onSnapshot.current(value);
-      } else if (!socketCurrent.current) {
+      } else if (request === httpRevision.current && snapshot === revision.current && !socketCurrent.current) {
         setFresh(false);
       }
       return value;
     } catch {
-      if (request === revision.current && !socketCurrent.current) setFresh(false);
+      if (request === httpRevision.current && snapshot === revision.current && !socketCurrent.current) setFresh(false);
       return undefined;
     }
   }, [endpoint, parse]);
@@ -72,10 +78,13 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
       const address = new URL(socketPath, window.location.href);
       address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
       function reconnect() {
+        const hadSnapshot = connected;
         close();
         if (!alive || missing || retry !== undefined) return;
-        setFresh(false);
-        if (clearOnDisconnect) update(null);
+        if (hadSnapshot) {
+          setFresh(false);
+          if (clearOnDisconnect) update(null);
+        }
         retry = window.setTimeout(() => { retry = undefined; subscribe(); }, delay);
         delay = Math.min(delay * 2, 30000);
       }
@@ -131,6 +140,7 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
       alive = false;
       onSnapshot.current = () => {};
       ++revision.current;
+      lastHttpResult.current = ++httpRevision.current;
       close();
       window.clearTimeout(retry);
       window.clearInterval(timer);

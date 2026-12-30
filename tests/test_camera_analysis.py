@@ -398,6 +398,30 @@ def test_power_observation_ignores_stale_read_and_closes_only_its_camera(monkeyp
     asyncio.run(exercise())
 
 
+def test_power_listener_resynchronizes_after_conflicting_command(monkeypatch):
+    camera = monitor()
+    reads = 0
+
+    async def read(_client, entity):
+        nonlocal reads
+        if entity == CAMERA:
+            reads += 1
+            if reads == 1:
+                await camera.observe_power("on")
+            return {"state": "off"}
+        return {"attributes": {}}
+
+    monkeypatch.setattr(camera, "read_state", read)
+
+    async def exercise():
+        await camera.observe_power("off")
+        await camera.update(None, datetime.now(timezone.utc))
+        assert camera.power_state == "off"
+        assert reads == 2
+
+    asyncio.run(exercise())
+
+
 def test_power_command_updates_shared_state_only_on_confirmation(monkeypatch):
     camera = monitor()
     device = SimpleNamespace(entity_id=CAMERA)
