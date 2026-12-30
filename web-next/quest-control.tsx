@@ -82,7 +82,9 @@ export function QuestSensorControls({ control, language, command }: {
   const [waitingRevision, setWaitingRevision] = useState<number>();
   const [failed, setFailed] = useState(false);
   const serverRevision = control?.revision;
-  const waiting = control?.can_control === true && waitingRevision !== undefined && (serverRevision == null || serverRevision < waitingRevision);
+  const appliedRevision = control?.applied_revision;
+  const waiting = control?.can_control === true && control.state !== "error" && waitingRevision !== undefined &&
+    (appliedRevision == null || appliedRevision < waitingRevision);
   useEffect(() => {
     if (waitingRevision === undefined) return;
     if (!waiting) {
@@ -105,7 +107,7 @@ export function QuestSensorControls({ control, language, command }: {
   const authorized = online && control.can_control && control.revision != null && keys.some(key => control.capabilities[key]);
   const enabled = authorized && !!actual && !!desired && !pending;
   const stopRequested = active || requested;
-  const canCancel = authorized && stopRequested && !submitting && !waiting && control.state !== "stopping";
+  const canCancel = authorized && stopRequested && !submitting && (waitingRevision === undefined || (serverRevision != null && serverRevision >= waitingRevision)) && control.state !== "stopping";
   const masterEnabled = stopRequested ? canCancel : enabled;
 
   async function send(sensors: QuestSensors, permitted = enabled) {
