@@ -94,7 +94,7 @@ def _habits(db, now, zone):
     for row in _preferred_daily_movement(
         db, window, today - timedelta(days=28), today - timedelta(days=1)
     ):
-        if row["metric"] == "steps":
+        if row["metric"] == "steps" and not json.loads(row["details"]).get("partial", False):
             days[datetime.fromisoformat(row["day"]).weekday() >= 5].append(row["value"])
     return {
         "weekday": _average(days[0]),

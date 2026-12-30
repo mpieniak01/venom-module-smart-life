@@ -126,7 +126,7 @@ const messages = {
     denied: "Ten adres panelu nie ma dostępu do danych aktywności.",
     filterSource: "Źródło aktywności", sourceFilters: { live: "Bieżące", all: "Wszystkie", archive: "Archiwum" },
     details: "Pokaż dane", time: "Czas", source: "Źródło", value: "Wartość", noValue: "Brak pomiaru",
-    partial: "Niepełny okres", coverage: "Dni z danymi", combinedSources: "Archiwum i dane bieżące", periodTotal: "Suma okresu", periodAverage: "Średnia okresu", daySamples: "Liczba próbek",
+    partial: "Niepełny okres", coverage: "Dni z danymi", combinedSources: "Archiwum i dane bieżące", combinedLiveSources: "Połączone źródła", periodTotal: "Suma okresu", periodAverage: "Średnia okresu", daySamples: "Liczba próbek",
     perMonth: "Według miesięcy", perDay: "Według dni", raw: "Odczyty", perHour: "Według godzin",
     sleepDay: "Dzień snu", lastSession: "Przebieg sesji snu", sleepNight: "Odcinek snu", workoutName: "Aktywność",
     phases: "Fazy snu", score: "Wynik snu", noStages: "Brak danych o fazach.", workouts: "Treningi",
@@ -155,7 +155,7 @@ const messages = {
     denied: "This panel address cannot access activity data.",
     filterSource: "Activity source", sourceFilters: { live: "Live", all: "All sources", archive: "Archive" },
     details: "Show data", time: "Time", source: "Source", value: "Value", noValue: "No measurement",
-    partial: "Partial period", coverage: "Days with data", combinedSources: "Archive and live data", periodTotal: "Period total", periodAverage: "Period average", daySamples: "Sample count",
+    partial: "Partial period", coverage: "Days with data", combinedSources: "Archive and live data", combinedLiveSources: "Combined sources", periodTotal: "Period total", periodAverage: "Period average", daySamples: "Sample count",
     perMonth: "By month", perDay: "By day", raw: "Readings", perHour: "By hour",
     sleepDay: "Sleep day", lastSession: "Sleep session timeline", sleepNight: "Sleep interval", workoutName: "Activity",
     phases: "Sleep stages", score: "Sleep score", noStages: "No sleep stage data.", workouts: "Workouts",
@@ -184,7 +184,7 @@ const messages = {
     denied: "Diese Panel-Adresse hat keinen Zugriff auf die Aktivitätsdaten.",
     filterSource: "Aktivitätsquelle", sourceFilters: { live: "Aktuell", all: "Alle Quellen", archive: "Archiv" },
     details: "Daten anzeigen", time: "Zeit", source: "Quelle", value: "Wert", noValue: "Keine Messung",
-    partial: "Unvollständiger Zeitraum", coverage: "Tage mit Daten", combinedSources: "Archiv und aktuelle Daten", periodTotal: "Summe im Zeitraum", periodAverage: "Durchschnitt im Zeitraum", daySamples: "Anzahl der Messungen",
+    partial: "Unvollständiger Zeitraum", coverage: "Tage mit Daten", combinedSources: "Archiv und aktuelle Daten", combinedLiveSources: "Kombinierte Quellen", periodTotal: "Summe im Zeitraum", periodAverage: "Durchschnitt im Zeitraum", daySamples: "Anzahl der Messungen",
     perMonth: "Nach Monat", perDay: "Nach Tag", raw: "Messwerte", perHour: "Nach Stunde",
     sleepDay: "Schlaftag", lastSession: "Verlauf der Schlafsitzung", sleepNight: "Schlafabschnitt", workoutName: "Aktivität",
     phases: "Schlafphasen", score: "Schlafbewertung", noStages: "Keine Schlafphasendaten.", workouts: "Trainingseinheiten",
@@ -251,6 +251,7 @@ export function selectActivityPeriodSeries(series: ActivitySeries[], period: Act
     return {
       series: { ...series[0], points: series.flatMap(item => item.points) },
       combined: series.length > 1,
+      combinedLiveOnly: series.length > 1 && !series.some(item => item.source === "archive"),
     };
   }
   if (period === "all") return null;

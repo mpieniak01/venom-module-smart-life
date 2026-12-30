@@ -2,10 +2,13 @@ from asyncio import run
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from sqlite3 import Row
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from venom_module_smart_home.activity_insights import _habits
 from venom_module_smart_home.activity_store import (
     ActivityRecord,
     activity_data,
@@ -465,3 +468,8 @@ def test_device_daily_movement_supersedes_health_connect_without_adding_samples(
     later = activity_data(path, "7d", "Europe/Warsaw", instant("2026-12-30T12:00"))
     assert "Kroki: 8 836" in summarize_activity(later)
     assert next(s for s in later["movement_series"] if s["metric"] == "steps")["latest"]["partial"]
+    with open_store(path) as connection:
+        connection.row_factory = Row
+        habits = _habits(connection, instant("2026-12-30T12:00"), ZoneInfo("Europe/Warsaw"))
+    assert habits["average"] == 5088
+    assert habits["days"] == 1

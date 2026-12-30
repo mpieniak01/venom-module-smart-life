@@ -789,9 +789,19 @@ def _movement_hourly_series(connection, groups, window, health_origins, synced_s
             bucket = _Bucket()
             bucket.add(value, partial=details.get("partial", True))
             buckets[datetime.fromisoformat(stamp)] = bucket
-        preferred = {key: v for key, v in preferred.items() if key[0] != metric}
+        for key in list(preferred):
+            if key[0] != metric:
+                continue
+            previous = {
+                stamp: bucket for stamp, bucket in preferred[key].items()
+                if stamp.astimezone(window.zone).date() != window.today
+            }
+            if previous:
+                preferred[key] = previous
+            else:
+                del preferred[key]
         if buckets:
-            preferred[metric, "archive"] = buckets
+            preferred.setdefault((metric, "archive"), {}).update(buckets)
         replaced = True
     if replaced:
         return _render_series(preferred, window, health_origins, synced_samples)

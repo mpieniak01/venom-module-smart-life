@@ -214,7 +214,7 @@ function MetricCard({ metric, series, sessions, period, timezone, copy, language
                   : formatValue(leading.latest.value, leading.unit, language)}
               </p>
               <p className="text-xs text-theme-secondary">
-                {periodSelection?.combined ? copy.combinedSources : activitySourceLabel(summarySeries, copy)} · {summary ? (
+                {periodSelection?.combined ? (periodSelection.combinedLiveOnly ? copy.combinedLiveSources : copy.combinedSources) : activitySourceLabel(summarySeries, copy)} · {summary ? (
                   <>{hasPeriodTotal && <>{copy.periodTotal} / </>}{copy.periodAverage} · {copy.coverage}{" "}
                     {new Intl.NumberFormat(language).format(summary.days)}
                     {(selectedMovement || summarySeries.source !== "archive") &&

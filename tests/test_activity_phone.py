@@ -115,6 +115,10 @@ def test_merged_home_report_revisions_and_hourly_chart(path, monkeypatch):
                 "steps_sample", "health_connect", "bad", start + timedelta(hours=7),
                 start + timedelta(hours=8), 8917, details={"origin": "com.xiaomi.wearable"},
             ),
+            ActivityRecord(
+                "steps_sample", "health_connect", "previous-evening", start - timedelta(hours=3),
+                start - timedelta(hours=2), 120, details={"origin": "com.xiaomi.wearable"},
+            ),
         ])
     assert import_movement_reports(path, HOME_REPORT + "\n" + earlier, now=now) == 2
     assert import_movement_reports(path, earlier, now=now) == 0
@@ -126,6 +130,10 @@ def test_merged_home_report_revisions_and_hourly_chart(path, monkeypatch):
     steps = next(s for s in result["movement_series"] if s["metric"] == "steps")
     assert steps["source"] == "archive"
     assert [p["value"] for p in steps["points"] if p["value"] is not None] == [56, 3692]
+    previous = next(
+        s for s in result["movement_series"] if s["metric"] == "steps" and s["source"] != "archive"
+    )
+    assert [p["value"] for p in previous["points"] if p["value"] is not None] == [120]
     result = activity_data(path, "7d", "Europe/Warsaw", now + timedelta(days=1))
     steps = next(s for s in result["movement_series"] if s["metric"] == "steps")
     assert steps["points"][0]["value"] == 3748 and steps["points"][0]["partial"]

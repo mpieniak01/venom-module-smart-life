@@ -78,11 +78,16 @@ async def collect():
         raise ValueError("Reader unavailable")
     data = json.loads(raw)
     for key, limit in (
-        ("pilot", 8_000_000), ("screen", 2_000_000), ("phone", 2_000_000), ("movement", 1_000_000)
+        ("pilot", 8_000_000), ("screen", 2_000_000), ("phone", 2_000_000)
     ):
-        value = data.get(key) if key == "movement" else data[key]
+        value = data[key]
         if value is not None and (not isinstance(value, str) or len(value) > limit):
             raise ValueError("Invalid reader output")
+    movement = data.get("movement")
+    if movement is not None and (not isinstance(movement, str) or len(movement) > 1_000_000):
+        log.warning("Invalid Mi Fitness movement report output")
+        data["movement"] = None
+        data["movement_error"] = True
     return data
 
 
@@ -110,7 +115,9 @@ def apply_snapshot(path, data):
         except Exception:
             inbox = "error"
     movement = {}
-    if data.get("movement"):
+    if data.get("movement_error"):
+        movement["movement_reports"] = "error"
+    elif data.get("movement"):
         try:
             movement["movement_reports"] = import_movement_reports(path, data["movement"])
         except Exception:

@@ -162,3 +162,23 @@ def test_movement_report_independent_of_sample_import(database, monkeypatch):
     ingest.assert_called_once_with(database, "reports")
     ingest.side_effect = ValueError
     assert sync.apply_snapshot(database, data)["movement_reports"] == "error"
+
+
+@pytest.mark.parametrize("movement", ["x" * 1_000_001, 123], ids=["oversized", "invalid-type"])
+def test_invalid_movement_reader_output_preserves_other_sources(database, monkeypatch, movement):
+    proc = Mock(returncode=0)
+    data = dict(phone="sample", pilot="{}", screen="events", movement=movement)
+    proc.communicate = AsyncMock(return_value=(json.dumps(data).encode(), None))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc))
+    monkeypatch.setattr(sync, "import_phone", Mock(return_value={"samples": 1}))
+    monkeypatch.setattr(sync, "import_pilot", Mock(return_value={}))
+    monkeypatch.setattr(sync, "import_screen", Mock())
+    movement_import = Mock()
+    monkeypatch.setattr(sync, "import_movement_reports", movement_import)
+    asyncio.run(sync.sync_once(database))
+    result = json.loads(database.with_name("heart-rate-status.json").read_text())
+    assert result["state"] == "ok"
+    assert result["counts"]["movement_reports"] == "error"
+    assert result["counts"]["pilot"] == result["counts"]["screen"] == "ok"
+    assert result["counts"]["samples"] == 1
+    movement_import.assert_not_called()

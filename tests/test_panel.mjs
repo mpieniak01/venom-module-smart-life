@@ -94,8 +94,12 @@ test("combines disjoint daily reports before summarizing movement history", () =
   };
   const selected = selectActivityPeriodSeries([archive, live], "all", true);
   assert.equal(selected.combined, true);
+  assert.equal(selected.combinedLiveOnly, false);
   assert.deepEqual(summarizeActivity(selected.series, "all", "Europe/Warsaw"),
     { sum: 9836, average: 9836 / 3, days: 3 });
+  const liveOnly = selectActivityPeriodSeries([{ ...archive, source: "mi_fitness" }, live], "all", true);
+  assert.equal(liveOnly.combined, true);
+  assert.equal(liveOnly.combinedLiveOnly, true);
 });
 
 test("heart rate averages sensor readings and avoids counting the same timestamp or day twice", () => {
