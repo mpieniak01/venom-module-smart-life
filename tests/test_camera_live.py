@@ -71,11 +71,62 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
                 async with live.lock:
                     pass
                 await live.move("right", fallback)
+                live.maintain_preview()
+                await asyncio.sleep(0)
+                async with aclosing(live.stream(existing_only=True)) as first:
+                    assert b"\xff\xd8initial\xff\xd9" in await anext(first)
+                    async with aclosing(live.stream(existing_only=True)) as second:
+                        assert b"\xff\xd8initial\xff\xd9" in await anext(second)
+                assert live.preview_active
+                assert live._preview.viewers == 1
+                await live.close()
+                assert not live.preview_active
         finally:
             await live.close()
 
     asyncio.run(exercise())
 
+
+
+def test_managed_preview_closes_when_waiting_frame_is_published_concurrently(monkeypatch):
+    live = CameraLive("camera", "test-config", "ffmpeg")
+    waiting = asyncio.Event()
+    produced = asyncio.Event()
+
+    class ObservedEvent(asyncio.Event):
+        async def wait(self):
+            waiting.set()
+            return await super().wait()
+
+    async def produce(preview):
+        try:
+            preview.publish(b"initial")
+            preview.changed = ObservedEvent()
+            produced.set()
+            await asyncio.Future()
+        finally:
+            preview.ending = True
+            preview.changed.set()
+
+    monkeypatch.setattr(live, "_produce", produce)
+
+    async def exercise():
+        async with asyncio.timeout(2):
+            live.maintain_preview()
+            await produced.wait()
+            await waiting.wait()
+            preview = live._preview
+            assert preview is not None
+            managed = live._managed
+            assert managed is not None
+            # Complete the pending frame await just before close cancels its waiter.
+            preview.publish(b"next")
+            close = asyncio.create_task(live.close())
+            await close
+            assert managed.cancelled()
+            assert not live.preview_active
+
+    asyncio.run(exercise())
 
 
 def test_viewer_cancellation_waits_for_both_preview_processes(tmp_path, monkeypatch):
@@ -328,5 +379,43 @@ def test_existing_preview_survives_ha_transport_error(monkeypatch):
             await smart_home.camera_live_view("switch.camera", None, existing_only=True)
         assert inactive.value.status_code == 409
         assert inactive.value.detail == "camera_preview_inactive"
+
+    asyncio.run(exercise())
+
+
+def test_managed_preview_failure_preserves_standalone_movement(monkeypatch):
+    live = CameraLive("camera", "config", "encoder")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    commands = []
+
+    async def produce(preview):
+        async with live.lock:
+            started.set()
+            await release.wait()
+
+    async def failed_frame(_after):
+        raise TimeoutError("No first frame")
+
+    async def fallback(*command):
+        assert live.lock.locked()
+        assert not live.preview_active
+        commands.append(command)
+        return b""
+
+    monkeypatch.setattr(live, "_produce", produce)
+
+    async def exercise():
+        try:
+            async with asyncio.timeout(4):
+                live.maintain_preview()
+                await started.wait()
+                assert live._preview is not None
+                monkeypatch.setattr(live._preview, "next_frame", failed_frame)
+                await live.move("right", fallback)
+                assert commands == [("camera", "--move", "right", "config")]
+        finally:
+            release.set()
+            await live.close()
 
     asyncio.run(exercise())

@@ -1,4 +1,4 @@
-"""One on-demand, in-memory preview session per camera."""
+"""One shared in-memory preview session per camera."""
 
 from __future__ import annotations
 
@@ -50,7 +50,8 @@ class _Preview:
                 raise ValueError("Camera preview ended")
             if self.serial > after and self.frame is not None:
                 return self.serial, self.frame
-            await asyncio.wait_for(self.changed.wait(), timeout=FRAME_TIMEOUT)
+            async with asyncio.timeout(FRAME_TIMEOUT):
+                await self.changed.wait()
 
 
 async def _stop(process: asyncio.subprocess.Process, *, graceful: bool = False) -> None:
@@ -101,6 +102,7 @@ class CameraLive:
         self.manual_revision = 0
         self.manual_commands = 0
         self._preview: _Preview | None = None
+        self._managed: asyncio.Task[None] | None = None
 
     async def _produce(self, preview: _Preview) -> None:
         async with self.lock:
@@ -256,16 +258,39 @@ class CameraLive:
         async with self.commands:
             preview = self._active()
             if preview:
-                await preview.next_frame(0)
-                process = preview.process
-                if process is not None and process.stdin is not None:
-                    process.stdin.write(direction.encode("ascii") + b"\n")
-                    await asyncio.wait_for(process.stdin.drain(), FRAME_TIMEOUT)
-                    return
+                try:
+                    await preview.next_frame(0)
+                except (ValueError, TimeoutError):
+                    # A failed preview must release the camera before a standalone move.
+                    task = preview.task
+                    if task and not task.done() and not task.cancelling() and not preview.ending:
+                        task.cancel()
+                        preview.changed.set()
+                else:
+                    process = preview.process
+                    if process is not None and process.stdin is not None:
+                        process.stdin.write(direction.encode("ascii") + b"\n")
+                        await asyncio.wait_for(process.stdin.drain(), FRAME_TIMEOUT)
+                        return
             async with self.lock:
                 await execute(self.executable, "--move", direction, self.config)
 
+    def maintain_preview(self) -> None:
+        """Keep the shared preview alive while the configured camera is powered."""
+        if self._managed is None or self._managed.done():
+            self._managed = asyncio.create_task(self._maintain_preview())
+
+    async def _maintain_preview(self) -> None:
+        while True:
+            async for _ in self.stream():
+                pass
+            await asyncio.sleep(5)
+
     async def close(self) -> None:
+        if self._managed is not None:
+            task, self._managed = self._managed, None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self._preview and self._preview.task:
             task = self._preview.task
             if not task.cancelling():

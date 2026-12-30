@@ -56,6 +56,7 @@ class SceneCapability(BaseModel):
 class Capabilities(BaseModel):
     devices: list[DeviceCapability]
     scenes: list[SceneCapability]
+    vision_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class SimulationRequest(BaseModel):
@@ -187,6 +188,7 @@ async def capabilities(response: Response) -> Capabilities:
     response.headers["Cache-Control"] = "no-store"
     config = home.load_device_config()
     return Capabilities(
+        vision_labels=vision_signals.labels(),
         devices=[
             DeviceCapability(
                 id=home.scene_device_id(device),
