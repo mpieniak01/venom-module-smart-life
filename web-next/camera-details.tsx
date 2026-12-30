@@ -32,7 +32,7 @@ type Direction = keyof typeof directions;
 
 const copy = {
   pl: {
-    unknown: "Stan nieznany", starting: "Uruchamianie", expired: "Brak aktualnego obrazu", connected: "Dostępna", unavailable: "Niedostępna", enabled: "Włączona", disabled: "Wyłączona", liveState: "Na żywo", noImage: "Brak obrazu",
+    unknown: "Stan nieznany", stale: "Stan nieaktualny", starting: "Uruchamianie", expired: "Brak aktualnego obrazu", connected: "Dostępna", unavailable: "Niedostępna", enabled: "Włączona", disabled: "Wyłączona", liveState: "Na żywo", noImage: "Brak obrazu",
     live: "Podgląd na żywo", stopLive: "Zatrzymaj podgląd", liveError: "Brak obrazu z kamery. Sprawdź połączenie z kamerą w sieci lokalnej.",
     move: "Obrót kamery", left: "W lewo", up: "W górę", down: "W dół", right: "W prawo",
     moveError: "Nie udało się wysłać polecenia obrotu kamery.",
@@ -48,7 +48,7 @@ const copy = {
     zoom: "Zoom cyfrowy", resetZoom: "Resetuj zoom",
   },
   en: {
-    unknown: "Unknown status", starting: "Starting", expired: "No current video", connected: "Available", unavailable: "Unavailable", enabled: "Enabled", disabled: "Disabled", liveState: "Live", noImage: "No video",
+    unknown: "Unknown status", stale: "Stale status", starting: "Starting", expired: "No current video", connected: "Available", unavailable: "Unavailable", enabled: "Enabled", disabled: "Disabled", liveState: "Live", noImage: "No video",
     live: "Live preview", stopLive: "Stop preview", liveError: "No video received. Check the local network connection to the camera.",
     move: "Move camera", left: "Left", up: "Up", down: "Down", right: "Right",
     moveError: "Could not send the camera movement command.",
@@ -64,7 +64,7 @@ const copy = {
     zoom: "Digital zoom", resetZoom: "Reset zoom",
   },
   de: {
-    unknown: "Zustand unbekannt", starting: "Wird gestartet", expired: "Kein aktuelles Bild", connected: "Verfügbar", unavailable: "Nicht verfügbar", enabled: "Aktiviert", disabled: "Deaktiviert", liveState: "Live", noImage: "Kein Bild",
+    unknown: "Zustand unbekannt", stale: "Veralteter Status", starting: "Wird gestartet", expired: "Kein aktuelles Bild", connected: "Verfügbar", unavailable: "Nicht verfügbar", enabled: "Aktiviert", disabled: "Deaktiviert", liveState: "Live", noImage: "Kein Bild",
     live: "Live-Vorschau", stopLive: "Vorschau beenden", liveError: "Kein Bild empfangen. Lokale Netzwerkverbindung zur Kamera prüfen.",
     move: "Kamera bewegen", left: "Nach links", up: "Nach oben", down: "Nach unten", right: "Nach rechts",
     moveError: "Der Bewegungsbefehl konnte nicht gesendet werden.",
@@ -162,7 +162,7 @@ export function SmartHomeCameraTile({
     return () => window.clearTimeout(retry);
   }, [source?.managed, source?.streaming, preview]);
   const control = { preview, setPreview, source, waiting };
-  const imageStatus = source?.streaming && enabled ? label.liveState : enabled ?
+  const imageStatus = source?.reason === "status_stale" ? label.stale : source?.streaming && enabled ? label.liveState : enabled ?
     source?.reason === "starting" ? label.starting : source?.reason === "frame_expired" ? label.expired : label.noImage : null;
   const subtitle = source ? [source.available === true ? label.connected : source.available === false ? label.unavailable : label.unknown,
     source.enabled === true ? label.enabled : source.enabled === false ? label.disabled : source.managed ? null : status, imageStatus].filter(Boolean).join(" · ") : status;

@@ -20,7 +20,7 @@ const copy = {
     unavailable: "Stan niedostępny", connected: "Dostępna", disconnected: "Niedostępna", enabled: "Włączona", disabled: "Wyłączona", live: "Na żywo", test: "Testuj obraz", end: "Zakończ test", failed: "Brak obrazu.",
     check: "Sprawdź dostępność", checking: "Sprawdzanie…", checkFailed: "Nie udało się odczytać stanu.",
     cameraOff: "Kamera wyłączona lub niedostępna.", noLive: "Dla tej kamery nie skonfigurowano podglądu.",
-    cameraFound: "Kamera wykryta. Możesz przetestować obraz.", detect: "Wykryj kamery PC",
+    cameraFound: "Kamera wykryta. Możesz przetestować obraz.", detect: "Wykryj kamery PC", browserAccess: "Zezwól na kamery przeglądarki",
     riderOnline: "Rider-Pi odpowiada. Obraz sprawdzisz w panelu robota.", riderOffline: "Rider-Pi jest offline.",
   },
   en: {
@@ -30,7 +30,7 @@ const copy = {
     unavailable: "Status unavailable", connected: "Available", disconnected: "Unavailable", enabled: "Enabled", disabled: "Disabled", live: "Live", test: "Test video", end: "End test", failed: "No video received.",
     check: "Check availability", checking: "Checking…", checkFailed: "Could not read the status.",
     cameraOff: "The camera is off or unavailable.", noLive: "Live preview is not configured for this camera.",
-    cameraFound: "Camera detected. You can now test video.", detect: "Detect PC cameras",
+    cameraFound: "Camera detected. You can now test video.", detect: "Detect PC cameras", browserAccess: "Allow browser cameras",
     riderOnline: "Rider-Pi responds. Check the picture in the robot panel.", riderOffline: "Rider-Pi is offline.",
   },
   de: {
@@ -40,7 +40,7 @@ const copy = {
     unavailable: "Status nicht verfügbar", connected: "Verfügbar", disconnected: "Nicht verfügbar", enabled: "Aktiviert", disabled: "Deaktiviert", live: "Live", test: "Bild testen", end: "Test beenden", failed: "Kein Bild empfangen.",
     check: "Verfügbarkeit prüfen", checking: "Wird geprüft…", checkFailed: "Der Status konnte nicht gelesen werden.",
     cameraOff: "Die Kamera ist aus oder nicht verfügbar.", noLive: "Für diese Kamera ist keine Vorschau eingerichtet.",
-    cameraFound: "Kamera erkannt. Das Bild kann jetzt getestet werden.", detect: "PC-Kameras erkennen",
+    cameraFound: "Kamera erkannt. Das Bild kann jetzt getestet werden.", detect: "PC-Kameras erkennen", browserAccess: "Browser-Kameras erlauben",
     riderOnline: "Rider-Pi antwortet. Prüfe das Bild im Roboter-Panel.", riderOffline: "Rider-Pi ist offline.",
   },
 } as const;
@@ -118,13 +118,14 @@ function HomeCameraTest({ language, device, state }: { language: Language; devic
   </div>;
 }
 
-export function CameraInventory({ language, devices, pc, states, offline, wifiStates, quest }: {
+export function CameraInventory({ language, devices, pc, states, offline, wifiStates, wifiDenied, quest }: {
   language: Language;
   devices: Device[];
   pc: ReturnType<typeof usePcCameras>;
   states: Record<string, string>;
   offline: boolean;
   wifiStates: WifiCameraState[];
+  wifiDenied: boolean;
   quest?: QuestState | null;
 }) {
   const t = copy[language];
@@ -135,6 +136,8 @@ export function CameraInventory({ language, devices, pc, states, offline, wifiSt
       className="glass-panel scroll-mt-6 space-y-3 rounded-2xl p-3 sm:p-5">
       <header className={row}>
         <h2 id="smart-life-camera-inventory-title" className="font-semibold text-theme-primary">{t.title}</h2>
+        {pc.unlabeled && (pc.managed.state || pc.managed.denied) && pc.error !== "unavailable" && <Button type="button" size="sm" variant="outline"
+          disabled={pc.detecting} onClick={() => void pc.grantBrowserAccess()}>{t.browserAccess}</Button>}
         {pc.error !== "unavailable" && <Button type="button" size="sm" variant="outline" disabled={pc.detecting}
           onClick={() => void pc.detect()}>{pc.detecting ? t.checking : t.detect}</Button>}
       </header>
@@ -143,13 +146,16 @@ export function CameraInventory({ language, devices, pc, states, offline, wifiSt
           const source = wifiStates.find(camera => camera.entity_id === device.entity_id);
           const power = offline ? t.unavailable : states[device.state] ?? device.state;
           return <li key={device.entity_id} className="py-2">
-            {source?.managed ? <div>
+            {wifiDenied ? <div>
+              <h3 className="font-medium text-theme-primary">{device.name}</h3>
+              <p className="text-theme-secondary">{t.home} · {t.unavailable}</p>
+            </div> : source?.managed ? <div>
               <h3 className="font-medium text-theme-primary">{device.name}</h3>
               <p className="text-theme-secondary">{[t.home, source.available === true ? t.connected : source.available === false ? t.disconnected : null,
-                source.enabled === true ? t.enabled : source.enabled === false ? t.disabled : power,
-                source.streaming ? t.live : source.enabled ? t.failed : null].filter(Boolean).join(" · ")}</p>
+                source.enabled === true ? t.enabled : source.enabled === false ? t.disabled : states.unknown,
+                source.reason === "status_stale" ? t.unavailable : source.streaming ? t.live : source.enabled ? t.failed : null].filter(Boolean).join(" · ")}</p>
             </div> : <HomeCameraTest key={String(device.state === "on" && device.camera_live)} language={language}
-              device={device} state={power} />}
+              device={offline ? { ...device, state: "unknown" } : device} state={power} />}
           </li>;
         })}
         {pc.managed.state && <li className={row + " py-2"}>

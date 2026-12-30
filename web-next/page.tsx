@@ -12,7 +12,7 @@ import { Automations, automationCopy } from "./automations";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
 import { SmartHomeCameraTile } from "./camera-details";
-import { parseWifiCameraStates, useCameraFeed } from "./camera-source";
+import { parseWifiCameraStates, currentCameraSource, useCameraFeed } from "./camera-source";
 import { CameraInventory, cameraInventoryTitle, isCameraDevice } from "./camera-inventory";
 import { QuestCamera, useQuestCamera } from "./quest-camera";
 import { UsbCameras, usePcCameras } from "./usb-camera";
@@ -468,6 +468,7 @@ export default function SmartHomePage() {
   const pcCameras = usePcCameras(showUsb);
   const quest = useQuestCamera(showUsb);
   const cameraFeed = useCameraFeed(showCameraTiles && allDevices.some(device => device.camera_live), api + "/camera-previews", api + "/camera-previews/ws", parseWifiCameraStates);
+  const wifiStates = cameraFeed.state?.map(source => currentCameraSource(source, cameraFeed.fresh));
   const monitoring = visibleDevices.find(device => isCameraDevice(device) && device.camera_live)
     ?? visibleDevices.find(isCameraDevice);
   const primaryTv = visibleDevices.length > 2 ? visibleDevices.find(device => device.television) : undefined;
@@ -771,15 +772,16 @@ export default function SmartHomePage() {
           };
           if (camera) {
             if (!showCameraTiles) return null;
-            const source = cameraFeed.state?.find(item => item.entity_id === device.entity_id);
-            const cameraState = cameraFeed.denied ? "unknown" : source?.managed ? source.enabled === true ? "on" : source.enabled === false ? "off" : "unknown" : device.state;
+            const source = wifiStates?.find(item => item.entity_id === device.entity_id);
+            const unmanagedOffline = Boolean(issue) && !source?.managed;
+            const cameraState = cameraFeed.denied || unmanagedOffline ? "unknown" : source?.managed ? source.enabled === true ? "on" : source.enabled === false ? "off" : "unknown" : device.state;
             const cameraDevice = { ...device, state: cameraState };
             const cameraOn = cameraState === "on" && !cameraFeed.denied;
             const canSwitch = source?.managed ? (source.available === true && source.enabled !== null) : powerAvailable;
             const card = <SmartHomeCameraTile key={device.entity_id}
-              name={device.name} status={copy.states[cameraState as keyof typeof copy.states] ?? cameraState} entityId={device.entity_id}
+              name={device.name} status={unmanagedOffline ? details.unavailable : copy.states[cameraState as keyof typeof copy.states] ?? cameraState} entityId={device.entity_id}
               language={language} available={cameraOn && Boolean(device.camera_live)} detailsOpen={deviceInfoProps.open}
-              source={source} waiting={cameraFeed.state === undefined}
+              source={unmanagedOffline || cameraFeed.denied ? undefined : source} waiting={cameraFeed.state === undefined}
               openExpanded={() => setDetailView({ id: device.entity_id, enlarged: true })}
               power={showPower && <Switch checked={cameraOn} aria-label={powerLabel}
                 disabled={controlDisabled || cameraFeed.denied || !canSwitch} onCheckedChange={setPower} />}
@@ -917,7 +919,7 @@ export default function SmartHomePage() {
           <QuestCamera state={quest.state} language={language} />
         </>}
       </div>
-      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} wifiStates={cameraFeed.state ?? []} quest={quest.state} />}
+      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} wifiStates={wifiStates ?? []} wifiDenied={cameraFeed.denied} quest={quest.state} />}
       </>}
       </section>
       </section>

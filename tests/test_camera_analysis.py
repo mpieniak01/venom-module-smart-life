@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -420,6 +420,62 @@ def test_power_command_updates_shared_state_only_on_confirmation(monkeypatch):
         assert camera.power_state == "on"
         await smart_home.set_power(CAMERA, smart_home.PowerRequest(state="off"), None)
         assert camera.power_state == "off"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_confirmed_power_command_reconciles_with_newer_ha_observation(monkeypatch, read_fails):
+    camera = monitor()
+    device = SimpleNamespace(entity_id=CAMERA)
+    started = {state: asyncio.Event() for state in ("on", "off")}
+    complete = {state: asyncio.Event() for state in ("on", "off")}
+    reads = []
+
+    monkeypatch.setattr(smart_home, "load_config", lambda: (None, "token"))
+    monkeypatch.setattr(smart_home, "configured_device", lambda *_: device)
+    monkeypatch.setattr(smart_home, "configured_camera_monitor", lambda *_: camera)
+
+    async def apply(_device, _token, target):
+        started[target].set()
+        await complete[target].wait()
+        return SimpleNamespace(confirmed=True)
+
+    @asynccontextmanager
+    async def client(_token):
+        yield object()
+
+    async def read(_client, entity):
+        reads.append(entity)
+        if read_fails:
+            raise smart_home.HTTPException(502)
+        return "off", {}
+
+    monkeypatch.setattr(smart_home, "apply_power", apply)
+    monkeypatch.setattr(smart_home, "home_assistant_client", client)
+    monkeypatch.setattr(smart_home, "read_entity", read)
+
+    async def exercise():
+        await camera.observe_power("off")
+        on = asyncio.create_task(
+            smart_home.set_power(CAMERA, smart_home.PowerRequest(state="on"), None)
+        )
+        off = asyncio.create_task(
+            smart_home.set_power(CAMERA, smart_home.PowerRequest(state="off"), None)
+        )
+        await started["on"].wait()
+        await asyncio.sleep(0)
+        assert not started["off"].is_set()
+        complete["on"].set()
+        await on
+        assert camera.power_state == "on"
+        await started["off"].wait()
+        await camera.observe_power("unavailable")
+        complete["off"].set()
+        await off
+        assert camera.power_state == (None if read_fails else "off")
+        assert reads == [CAMERA]
+        assert camera.view.image is None
 
     asyncio.run(exercise())
 

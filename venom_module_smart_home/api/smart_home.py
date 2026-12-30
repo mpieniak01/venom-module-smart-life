@@ -908,11 +908,23 @@ async def set_power(entity_id: str, request: PowerRequest, connection: Request) 
     config, token = load_config()
     device = configured_device(config, entity_id)
     monitor = configured_camera_monitor(entity_id, connection)
-    revision = monitor.power_revision if monitor else None
-    result = await apply_power(device, token, request.state)
-    if monitor and result.confirmed:
-        await monitor.observe_power(request.state, revision)
-    return result
+    if not monitor:
+        return await apply_power(device, token, request.state)
+    # Serialize commands per camera, including commands matching its cached state.
+    # Hardware events can still be observed while the command is in flight.
+    async with monitor.power_command_lock:
+        revision = monitor.power_revision
+        result = await apply_power(device, token, request.state)
+        if result.confirmed and not await monitor.observe_power(request.state, revision):
+            # Reconcile a confirmation that raced a newer hardware observation.
+            revision = monitor.power_revision
+            try:
+                async with home_assistant_client(token) as client:
+                    state, _ = await read_entity(client, entity_id)
+            except HTTPException:
+                state = None
+            await monitor.observe_power(state, revision)
+        return result
 
 
 async def apply_power(

@@ -2117,3 +2117,33 @@ test("managed Xiaomi retains confirmed state after an unconfirmed or refused pow
   await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
   assert.equal(document.querySelector('article[aria-label="Monitoring"] img'), null);
 });
+
+
+test("legacy camera drops preview and stale power on Home Assistant loss and provider authorization denial", async t => {
+  t.after(cleanup);
+  const camera = { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+    device_type: "camera", camera_live: true };
+  let online = true;
+  let denied = false;
+  mockFetch(t, async path => {
+    if (path === "/api/v1/smart-home/devices") return online ? Response.json([camera])
+      : Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
+    if (path.endsWith("/camera-previews")) return new Response(null, { status: denied ? 403 : 404 });
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
+  const toggle = tile.getByRole("switch", { name: "Monitoring · Praca kamery" });
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+  online = false;
+  await act(async () => fireEvent.click(within(document.querySelector("[data-smart-life-header]")).getByRole("button", { name: "Odśwież" })));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  assert.equal(toggle.disabled, true);
+  assert.equal(tile.queryByRole("img"), null);
+  online = true;
+  denied = true;
+  await act(async () => fireEvent.click(within(document.querySelector("[data-smart-life-header]")).getByRole("button", { name: "Odśwież" })));
+  await waitFor(() => assert.equal(toggle.disabled, true));
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.equal(tile.queryByRole("img"), null);
+});

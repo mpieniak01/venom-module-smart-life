@@ -162,6 +162,7 @@ class CameraMonitor:
         self.power_state: str | None = None
         self.power_revision = 0
         self.power_lock = asyncio.Lock()
+        self.power_command_lock = asyncio.Lock()
         self.analysis_task: asyncio.Task[None] | None = None
         self.pending_analysis: tuple[str, datetime] | None = None
         self.preview_status_event = asyncio.Event()

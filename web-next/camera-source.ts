@@ -16,11 +16,14 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
   const [state, setState] = useState<T | null>();
   const revision = useRef(0);
   const [denied, setDenied] = useState(false);
+  const [fresh, setFresh] = useState(false);
+  const socketCurrent = useRef(false);
   const permissionDenied = useRef(false);
   const onSnapshot = useRef<(value: T | null) => void>(() => {});
   const update = useCallback((value: T | null) => {
     ++revision.current;
     setState(value);
+    setFresh(value !== null);
   }, []);
   const refresh = useCallback(async (discover = false) => {
     const request = ++revision.current;
@@ -33,10 +36,14 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
         permissionDenied.current = unauthorized;
         setDenied(unauthorized);
         setState(value);
+        setFresh(value !== null);
         onSnapshot.current(value);
+      } else if (!socketCurrent.current) {
+        setFresh(false);
       }
       return value;
     } catch {
+      if (request === revision.current && !socketCurrent.current) setFresh(false);
       return undefined;
     }
   }, [endpoint, parse]);
@@ -53,6 +60,7 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
 
     function close() {
       connected = false;
+      socketCurrent.current = false;
       if (!source) return;
       source.onmessage = source.onerror = source.onclose = null;
       source.close();
@@ -66,6 +74,7 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
       function reconnect() {
         close();
         if (!alive || missing || retry !== undefined) return;
+        setFresh(false);
         if (clearOnDisconnect) update(null);
         retry = window.setTimeout(() => { retry = undefined; subscribe(); }, delay);
         delay = Math.min(delay * 2, 30000);
@@ -83,6 +92,7 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
           const parsed = parse(JSON.parse(event.data));
           if (parsed !== null) {
             connected = true;
+            socketCurrent.current = true;
             delay = 5000;
             update(parsed);
           }
@@ -127,7 +137,11 @@ export function useCameraFeed<T>(enabled: boolean, endpoint: string, socketPath:
       document.removeEventListener("visibilitychange", updateVisibility);
     };
   }, [enabled, socketPath, parse, refresh, update, clearOnDisconnect]);
-  return { state, update, refresh, denied };
+  return { state, fresh, update, refresh, denied };
+}
+
+export function currentCameraSource<T extends CameraSourceState>(state: T, fresh: boolean): T {
+  return fresh ? state : { ...state, streaming: false, frame_age_seconds: null, reason: "status_stale" };
 }
 
 export type WifiCameraState = CameraSourceState & {

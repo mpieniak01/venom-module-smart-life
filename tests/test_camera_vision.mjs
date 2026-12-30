@@ -7,6 +7,7 @@ import { createElement } from "react";
 
 const load = createRequire(import.meta.url);
 const { CameraDetails, SmartHomeCameraTile } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-details.tsx");
+const { CameraInventory } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-inventory.tsx");
 const { QuestCamera, useQuestCamera } = load("../../../web-next/optional-modules/venom-module-smart-life/quest-camera.tsx");
 const { UsbCamera, UsbCameras, usePcCameras } = load("../../../web-next/optional-modules/venom-module-smart-life/usb-camera.tsx");
 
@@ -186,6 +187,7 @@ test("managed USB uses a single provider preview and never opens its browser dev
   let current = { available: true, connected: true, enabled: true, streaming: true, frame_age_seconds: 0.1 };
   const commands = [];
   const reads = [];
+  let failedRead = false;
   t.mock.method(globalThis, "fetch", async (path, req) => {
     if (path.endsWith("/preview")) {
       commands.push(JSON.parse(req.body));
@@ -193,6 +195,7 @@ test("managed USB uses a single provider preview and never opens its browser dev
     } else {
       assert.match(path, /usb-rgb-ir\/devices(?:\?refresh=true)?$/);
       reads.push(path);
+      if (failedRead) return new Response(null, { status: 503 });
     }
     return Response.json(current);
   });
@@ -211,16 +214,23 @@ test("managed USB uses a single provider preview and never opens its browser dev
   await act(async () => socket.onmessage({ data: JSON.stringify({ ...current, frame_age_seconds: 0.2 }) }));
   assert.equal(managed.querySelector("img"), image);
   assert.equal(reads.length, 1);
+  failedRead = true;
   act(() => socket.onerror());
   assert.ok(socket.closed);
+  assert.equal(managed.querySelector("img"), null);
+  assert.match(managed.textContent, /Stan nieaktualny/);
+  assert.equal(managed.querySelector('[role="switch"]').getAttribute("aria-checked"), "true");
   await waitFor(() => {
     assert.ok(sockets[1]?.onmessage);
     assert.ok(reads.length >= 2);
   }, { timeout: 6500 });
   assert.equal(reads.some(path => path.includes("?refresh=true")), false);
+  assert.equal(managed.querySelector("img"), null);
+  failedRead = false;
   await act(async () => sockets[1].onmessage({ data: JSON.stringify(current) }));
-  assert.equal(managed.querySelector("img"), image);
-  fireEvent.error(image);
+  const recoveredImage = managed.querySelector("img");
+  assert.match(recoveredImage.src, /usb-rgb-ir\/preview\.mjpg$/);
+  fireEvent.error(recoveredImage);
   assert.equal(managed.querySelector("img"), null);
   await waitFor(() => assert.match(managed.querySelector("img")?.src ?? "", /usb-rgb-ir\/preview\.mjpg$/), { timeout: 4000 });
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect" })));
@@ -334,4 +344,63 @@ test("two Wi-Fi cameras and two viewers have independent power and image state",
   view.rerender(createElement(Harness, { first: { ...base, enabled: false, streaming: true }, second: base, showSecondViewer: false }));
   assert.equal(screen.getByRole("article", { name: "First" }).querySelector("img"), null);
   assert.equal(screen.getByRole("article", { name: "Second" }).querySelector("img"), second);
+});
+
+
+test("managed USB detection stays passive while explicit browser permission reveals a same-model camera when the provider is disconnected", async t => {
+  const oldMedia = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  t.after(() => {
+    cleanup();
+    if (oldMedia) Object.defineProperty(navigator, "mediaDevices", oldMedia);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+  });
+  let opens = 0;
+  let stops = 0;
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    async enumerateDevices() {
+      return opens ? [{ kind: "videoinput", deviceId: "local-other", label: "USB Camera (0c45:6375)" }]
+        : [{ kind: "videoinput", deviceId: "", label: "" }];
+    },
+    async getUserMedia(constraints) {
+      assert.deepEqual(constraints, { video: true, audio: false });
+      opens++;
+      return { getTracks: () => [{ stop() { stops++; } }] };
+    },
+    addEventListener() {}, removeEventListener() {},
+  } });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ available: false, connected: false,
+    enabled: false, streaming: false, frame_age_seconds: null }));
+  function Harness() {
+    const pc = usePcCameras(true);
+    return createElement("div", null, createElement(UsbCameras, { pc, language: "pl" }),
+      createElement("button", { onClick: pc.detect }, "Detect"));
+  }
+  render(createElement(Harness));
+  assert.ok(await screen.findByRole("article", { name: "USB RGB / IR" }));
+  const permission = await screen.findByRole("button", { name: "Zezwól na kamery przeglądarki" });
+  await act(async () => fireEvent.click(screen.getByText("Detect")));
+  assert.equal(opens, 0);
+  await act(async () => fireEvent.click(permission));
+  assert.ok(screen.getByRole("article", { name: "USB Camera (0c45:6375)" }));
+  assert.equal(opens, 1);
+  assert.equal(stops, 1);
+});
+
+test("camera inventory never substitutes stale power or exposes unmanaged preview after operator denial", async t => {
+  t.after(cleanup);
+  const device = { entity_id: "switch.monitoring", name: "Monitoring", device_type: "camera", camera_live: true, state: "on" };
+  const props = { language: "pl", devices: [device], pc: { managed: {}, error: "unavailable", inventory: [] },
+    states: { on: "Włączone", unknown: "Nieznany" }, offline: false, wifiDenied: false };
+  const source = { entity_id: device.entity_id, available: null, enabled: null, streaming: false, managed: true };
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
+  let view;
+  await act(async () => { view = render(createElement(CameraInventory, { ...props, wifiStates: [source] })); });
+  assert.ok(screen.getByText(/Home Assistant · Nieznany/));
+  assert.equal(screen.queryByText(/Home Assistant · Włączone/), null);
+  view.rerender(createElement(CameraInventory, { ...props, wifiDenied: true, wifiStates: [] }));
+  assert.ok(screen.getByText(/Home Assistant · Stan niedostępny/));
+  assert.equal(screen.queryByRole("button", { name: "Monitoring · Testuj obraz" }), null);
+  view.rerender(createElement(CameraInventory, { ...props, offline: true, wifiStates: [] }));
+  assert.ok(screen.getByText(/Home Assistant · Stan niedostępny/));
+  assert.equal(screen.queryByRole("button", { name: "Monitoring · Testuj obraz" }), null);
 });
