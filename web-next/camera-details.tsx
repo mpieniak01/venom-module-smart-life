@@ -302,6 +302,7 @@ export function CameraDetails({
           </span>}
         </button>
         <VisionOverlay active={showLive && frameReady && !testOnly} source="xiaomi"
+          deviceId={entityId}
           getFrame={() => imageButton.current?.querySelector("img") ?? null}
           style={{ transform: "scale(" + zoom + ")" }}
           onResult={follow.onResult} onEnabledChange={enabled => { if (!enabled) follow.stop(); }} />

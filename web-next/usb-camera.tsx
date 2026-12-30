@@ -252,6 +252,7 @@ export function UsbCamera({ deviceId, name, language, refresh, inventoryLabel }:
         <video ref={video} aria-label={name + " · " + t.preview} muted playsInline
           className="size-full object-contain" style={{ transform: "scale(" + zoom + ")" }} />
         <VisionOverlay active={phase === "live" && !inventoryLabel} source="usb"
+          deviceId={deviceId}
           getFrame={() => video.current} style={{ transform: "scale(" + zoom + ")" }} />
       </div>
       {phase === "opening" && <p className="text-xs text-theme-secondary" role="status">{t.opening}</p>}
