@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -184,6 +185,9 @@ class CameraMonitor:
                 status="camera_off" if powered_off else "ha_unavailable",
             )
             return
+        auto_preview = os.getenv("SMART_LIFE_CAMERA_AUTO_PREVIEW", "").lower()
+        if self.live and auto_preview in {"1", "true", "yes", "on"}:
+            self.live.maintain_preview()
         if self.view.status in ("camera_off", "ha_unavailable"):
             self.view = CameraAnalysisView()
         event_type = event.get("attributes", {}).get("event_type")

@@ -25,7 +25,7 @@ type Rule = {
     { type: "purifier_boost"; device_id: string; level: number; duration_seconds: number };
 };
 type Device = { id: string; name: string; capabilities: string[]; boost_guaranteed: boolean; boost_venom_timer?: boolean; boost_supervised?: boolean };
-type Capabilities = { devices: Device[]; scenes: { id: string; name: string }[] };
+type Capabilities = { vision_labels?: Record<string, Partial<Record<string,string>>>; devices: Device[]; scenes: { id: string; name: string }[] };
 type EditorSelection = { rule?: Rule; purifier?: Device };
 type Run = {
   id: string; status: string; started_at: string; updated_at: string; deadline?: string | null;
@@ -273,8 +273,8 @@ function ruleId() {
   return `rule_${nonce[0].toString(36)}${nonce[1].toString(36)}`;
 }
 
-function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }: {
-  rule?: Rule; purifier?: Device; capabilities: Capabilities; copy: Copy;
+function RuleEditor({ rule, purifier, capabilities, copy, language, save, close, pending }: {
+  rule?: Rule; purifier?: Device; capabilities: Capabilities; copy: Copy; language: string;
   save: (payload: Rule) => void; close: () => void; pending: boolean;
 }) {
   const initialTrigger = rule?.trigger;
@@ -297,6 +297,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
   const targetKind = vision ? visionKind : kind;
   const fromKind = vision ? visionKind : previousKind;
   const labels: Record<string, string> = copy.visionLabels;
+  const signalName = (id: string) => capabilities.vision_labels?.[id]?.[language.slice(0, 2)] ?? labels[id] ?? id;
   const originalBoost = initialAction?.type === "purifier_boost" ? initialAction : undefined;
   const maxDuration = purifier?.boost_supervised && !canEnableBoost(purifier) ? 299 : 300;
 
@@ -358,7 +359,7 @@ function RuleEditor({ rule, purifier, capabilities, copy, save, close, pending }
       </> : <>
         <Field label={copy.capability}><select className={inputClass} name="capability" required key={deviceId}
           value={capability} onChange={event => setCapability(event.target.value)}>
-          <Options choose={copy.choose} items={(device?.capabilities ?? []).map(name => ({id: name, name: labels[name] ?? name}))} />
+          <Options choose={copy.choose} items={(device?.capabilities ?? []).map(name => ({id: name, name: signalName(name)}))} />
         </select></Field>
         {deviceId.startsWith("vision.") && <p className="text-sm text-theme-secondary sm:col-span-2">{copy.visionHelp}</p>}
         {!vision && <Field label={copy.valueType}><select className={inputClass} value={kind} onChange={event => setKind(event.target.value as ValueKind)}>
@@ -679,7 +680,7 @@ export function Automations({ language }: { language: string }) {
     if (!editor || !capabilities) return null;
     const { rule, purifier } = editor;
     return <RuleEditor key={rule?.id ?? purifier?.id ?? "new"} rule={rule} purifier={purifier}
-      capabilities={capabilities} copy={copy} pending={pending}
+      capabilities={capabilities} copy={copy} language={language} pending={pending}
       save={payload => void mutate(payload, rule ? "PUT" : "POST")} close={() => setEditor(undefined)} />;
   }
 

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { VisionObject, VisionResult } from "@/lib/optional-modules/vision";
+import { visionObjectName, type VisionObject, type VisionResult } from "@/lib/optional-modules/vision";
 
 const copy = {
   pl: {
@@ -201,7 +201,7 @@ export function useCameraFollow(endpoint: string, language: string) {
             value="" disabled={releasing} onChange={event => select(Number(event.currentTarget.value))}>
             <option value="" disabled>{label.choose}</option>
             {frame.objects.map(object => <option key={object.track_id} value={object.track_id} disabled={object.score < minScore}>
-              #{object.track_id} · {object.label} · {Math.round(object.score * 100)}%
+              #{object.track_id} · {visionObjectName(object)} · {Math.round(object.score * 100)}%
             </option>)}
           </select>
           {frame.objects.some(object => object.score < minScore) && <span>{label.threshold}</span>}

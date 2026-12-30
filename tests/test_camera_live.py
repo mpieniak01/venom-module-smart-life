@@ -71,6 +71,16 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
                 async with live.lock:
                     pass
                 await live.move("right", fallback)
+                live.maintain_preview()
+                await asyncio.sleep(0)
+                async with aclosing(live.stream(existing_only=True)) as first:
+                    assert b"\xff\xd8initial\xff\xd9" in await anext(first)
+                    async with aclosing(live.stream(existing_only=True)) as second:
+                        assert b"\xff\xd8initial\xff\xd9" in await anext(second)
+                assert live.preview_active
+                assert live._preview.viewers == 1
+                await live.close()
+                assert not live.preview_active
         finally:
             await live.close()
 

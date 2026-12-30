@@ -1,4 +1,4 @@
-"""One on-demand, in-memory preview session per camera."""
+"""One shared in-memory preview session per camera."""
 
 from __future__ import annotations
 
@@ -101,6 +101,7 @@ class CameraLive:
         self.manual_revision = 0
         self.manual_commands = 0
         self._preview: _Preview | None = None
+        self._managed: asyncio.Task[None] | None = None
 
     async def _produce(self, preview: _Preview) -> None:
         async with self.lock:
@@ -265,7 +266,22 @@ class CameraLive:
             async with self.lock:
                 await execute(self.executable, "--move", direction, self.config)
 
+    def maintain_preview(self) -> None:
+        """Keep the shared preview alive while the configured camera is powered."""
+        if self._managed is None or self._managed.done():
+            self._managed = asyncio.create_task(self._maintain_preview())
+
+    async def _maintain_preview(self) -> None:
+        while True:
+            async for _ in self.stream():
+                pass
+            await asyncio.sleep(5)
+
     async def close(self) -> None:
+        if self._managed is not None:
+            task, self._managed = self._managed, None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self._preview and self._preview.task:
             task = self._preview.task
             if not task.cancelling():

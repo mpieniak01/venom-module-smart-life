@@ -21,6 +21,12 @@ def signals(device_id: str) -> list[str]:
     return list(_provider().SIGNALS) if device_id in sources() else []
 
 
+def labels() -> dict[str, dict[str, str]]:
+    provider = _provider()
+    get_labels = getattr(provider, "signal_labels", None)
+    return get_labels() if get_labels and sources() else {}
+
+
 def sample(device_id: str, capability: str) -> Observation:
     provider = _provider()
     row = provider.reading(device_id, capability) if capability in signals(device_id) else None
