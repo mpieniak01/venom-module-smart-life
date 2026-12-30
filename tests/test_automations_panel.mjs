@@ -21,7 +21,7 @@ test("configures and supervises a disabled purifier rule without enabling unveri
   let simulated;
   t.mock.method(globalThis, "fetch", async (path, request) => {
     const method = request?.method ?? "GET";
-    if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
+    if (path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
     if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
       || path === api + "/smart-tv/capabilities") {
@@ -128,7 +128,7 @@ test("toggles a supported purifier rule using its saved revision", async (t) => 
   const writes = [];
   t.mock.method(globalThis, "fetch", async (path, request) => {
     const method = request?.method ?? "GET";
-    if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
+    if (path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
     if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
       || path === api + "/smart-tv/capabilities") {
@@ -198,7 +198,7 @@ test("shows the saved Auto deadline, counts down locally and waits for Venom con
   };
   const requests = [];
   t.mock.method(globalThis, "fetch", async (path) => {
-    if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
+    if (path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
     if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
       || path === api + "/smart-tv/capabilities") {
@@ -281,7 +281,7 @@ test("creates a typed Vision trigger and edits the object count without invoking
   t.mock.method(globalThis, "fetch", async (path, request) => {
     const method = request?.method ?? "GET";
     if (method !== "GET") writes.push([method, path]);
-    if (path === "/api/loona/v1/reservation") return new Response(null, { status: 404 });
+    if (path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true") return new Response(null, { status: 404 });
     if (path === api + "/devices") return Response.json([]);
     if (path === api + "/activity/capabilities" || path === api + "/weather/capabilities"
       || path === api + "/smart-tv/capabilities") return Response.json({ enabled: false });

@@ -6,11 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { VisionOverlay } from "@/lib/optional-modules/vision";
 
-import { CameraTile, CameraZoom } from "./camera-tile";
+import { CameraTile, CameraZoom, ProviderPreview, VisionCameraLink } from "./camera-tile";
+import { currentCameraSource, useCameraFeed, type CameraSourceState } from "./camera-source";
 
 const copy = {
   pl: {
-    title: "USB z PC", test: "Testuj obraz", endTest: "Zakończ test", detect: "Wykryj kamery", detecting: "Wykrywanie kamer…",
+    title: "USB tej przeglądarki", managedTitle: "USB RGB / IR", connected: "Podłączona", disconnected: "Odłączona", unknown: "Stan nieznany", enabled: "Włączona", disabled: "Wyłączona", streaming: "Na żywo", noImage: "Brak obrazu", power: "Włącz kamerę", test: "Testuj obraz", endTest: "Zakończ test", detect: "Wykryj kamery", detecting: "Wykrywanie kamer…",
+    browserAccess: "Zezwól na kamery przeglądarki", stale: "Stan nieaktualny", stopping: "Zatrzymywanie kamery",
     preview: "Podgląd na żywo", opening: "Otwieranie kamery…", retry: "Sprawdź ponownie",
     zoom: "Zoom cyfrowy", resetZoom: "Resetuj zoom",
     unavailable: "Dostęp do kamer wymaga localhost lub HTTPS.",
@@ -19,7 +21,8 @@ const copy = {
     failed: "Nie udało się otworzyć kamery. Może być używana przez inną aplikację.",
   },
   en: {
-    title: "USB from this PC", test: "Test video", endTest: "End test", detect: "Detect cameras", detecting: "Detecting cameras…",
+    title: "USB in this browser", managedTitle: "USB RGB / IR", connected: "Connected", disconnected: "Disconnected", unknown: "Unknown status", enabled: "Enabled", disabled: "Disabled", streaming: "Live", noImage: "No video", power: "Enable camera", test: "Test video", endTest: "End test", detect: "Detect cameras", detecting: "Detecting cameras…",
+    browserAccess: "Allow browser cameras", stale: "Stale status", stopping: "Stopping camera",
     preview: "Live preview", opening: "Opening camera…", retry: "Check again",
     zoom: "Digital zoom", resetZoom: "Reset zoom",
     unavailable: "Camera access requires localhost or HTTPS.",
@@ -28,7 +31,8 @@ const copy = {
     failed: "The camera could not be opened. It may be in use by another application.",
   },
   de: {
-    title: "USB an diesem PC", test: "Bild testen", endTest: "Test beenden", detect: "Kameras erkennen", detecting: "Kameras werden erkannt…",
+    title: "USB in diesem Browser", managedTitle: "USB RGB / IR", connected: "Verbunden", disconnected: "Getrennt", unknown: "Zustand unbekannt", enabled: "Aktiviert", disabled: "Deaktiviert", streaming: "Live", noImage: "Kein Bild", power: "Kamera aktivieren", test: "Bild testen", endTest: "Test beenden", detect: "Kameras erkennen", detecting: "Kameras werden erkannt…",
+    browserAccess: "Browser-Kameras erlauben", stale: "Veralteter Status", stopping: "Kamera wird gestoppt",
     preview: "Live-Vorschau", opening: "Kamera wird geöffnet…", retry: "Erneut prüfen",
     zoom: "Digitalzoom", resetZoom: "Zoom zurücksetzen",
     unavailable: "Kamerazugriff erfordert localhost oder HTTPS.",
@@ -65,10 +69,49 @@ function cameraError(problem: unknown): CameraError {
   return "failed";
 }
 
+const managedUsbApi = "/api/vision/v1/usb-rgb-ir";
+const managedUsbLabel = /0c45:6375/i;
+
+export type ManagedUsbState = CameraSourceState & {
+  connected?: boolean | null;
+  requested_enabled?: boolean | null;
+  capture_active?: boolean | null;
+  legacy?: boolean;
+  preview_rgb?: { width: number; height: number; fresh: boolean } | null;
+};
+
+function parseManagedUsb(value: unknown): ManagedUsbState | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const state = value as Partial<ManagedUsbState>;
+  if (typeof state.available !== "boolean" && state.available !== null && typeof state.connected !== "boolean" && state.connected !== null) return null;
+  return {
+    available: state.available === undefined ? state.connected ?? null : state.available,
+    enabled: state.enabled ?? null,
+    streaming: state.streaming === true,
+    frame_age_seconds: state.frame_age_seconds ?? null,
+    preview_rgb: state.preview_rgb,
+    reason: state.reason,
+    requested_enabled: state.requested_enabled,
+    capture_active: state.capture_active,
+    legacy: !("enabled" in state && "streaming" in state),
+  };
+}
+
+export function managedUsbStatus(state: ManagedUsbState, language: Language) {
+  const t = copy[language];
+  const availability = state.available === true ? t.connected : state.available === false ? t.disconnected : t.unknown;
+  const power = state.reason === "stopping" ? t.stopping : state.enabled === true ? t.enabled : state.enabled === false ? t.disabled : t.unknown;
+  return [availability, power, state.reason === "status_stale" ? t.stale : state.streaming ? t.streaming : state.enabled ? t.noImage : null]
+    .filter(Boolean).join(" · ");
+}
+
 export function usePcCameras(enabled: boolean) {
+  const feed = useCameraFeed(enabled, managedUsbApi + "/devices", managedUsbApi + "/ws", parseManagedUsb);
+  const managed = { ...feed, state: feed.state && currentCameraSource(feed.state, feed.fresh) };
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [knownNames, setKnownNames] = useState<string[]>([]);
   const [detecting, setDetecting] = useState(false);
+  const [unlabeled, setUnlabeled] = useState(false);
   const [error, setError] = useState<CameraError>();
   const requests = useRef({ inventory: 0, discovery: 0 });
 
@@ -80,12 +123,14 @@ export function usePcCameras(enabled: boolean) {
       const cameras = inputs.filter(({ kind, deviceId, label }) => kind === "videoinput" && deviceId && label);
       if (request === requests.current.inventory) {
         setCameras(cameras);
+        setUnlabeled(inputs.some(input => input.kind === "videoinput" && (!input.deviceId || !input.label)));
         setKnownNames(rememberCameraNames(cameras.map(camera => camera.label)));
       }
       return cameras;
     } catch (problem) {
       if (request === requests.current.inventory) {
         setCameras([]);
+        setUnlabeled(false);
         setKnownNames(rememberCameraNames([]));
         setError(navigator.mediaDevices ? cameraError(problem) : "unavailable");
       }
@@ -110,11 +155,26 @@ export function usePcCameras(enabled: boolean) {
     };
   }, [enabled, refresh]);
 
-  async function detect() {
+  const sharedUsb = managed.state !== null || managed.denied;
+  // The provider is physically local only when the UI is accessed on loopback.
+  // Model IDs alone cannot identify a device belonging to a remote browser.
+  const localBrowser = typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+  const localMatches = cameras.filter(camera => managedUsbLabel.test(camera.label));
+  const sharedMatch = localBrowser && (managed.state?.available === true || managed.denied)
+    && localMatches.length === 1 ? localMatches[0] : undefined;
+  const browserCameras = cameras.filter(camera => camera !== sharedMatch);
+
+  async function detect(browserAccess = false) {
     const request = ++requests.current.discovery;
     setDetecting(true);
     setError(undefined);
     try {
+      // A generic permission request may open the server-owned camera.
+      // For a managed installation, inventory detection stays passive.
+      if (sharedUsb && !browserAccess) {
+        await Promise.all([managed.refresh(true), refresh()]);
+        return;
+      }
       const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
       try {
         if (request !== requests.current.discovery) return;
@@ -130,8 +190,8 @@ export function usePcCameras(enabled: boolean) {
     }
   }
 
-  const inventory = knownNames.flatMap<{ name: string; deviceId?: string; virtual: boolean }>(name => {
-    const matches = cameras.filter(camera => camera.label === name);
+  const inventory = knownNames.filter(name => !sharedMatch || name !== sharedMatch.label).flatMap<{ name: string; deviceId?: string; virtual: boolean }>(name => {
+    const matches = browserCameras.filter(camera => camera.label === name);
     const virtual = virtualCamera.test(name);
     if (!matches.length) return [{ name, virtual }];
     return matches.map((camera, index) => ({
@@ -140,7 +200,7 @@ export function usePcCameras(enabled: boolean) {
       virtual,
     }));
   });
-  return { cameras: cameras.filter(camera => !virtualCamera.test(camera.label)), inventory, detect, detecting, error, refresh };
+  return { cameras: browserCameras.filter(camera => !virtualCamera.test(camera.label)), inventory, detect: () => detect(), grantBrowserAccess: () => detect(true), unlabeled, detecting, error, refresh, managed };
 }
 
 export function UsbCameras({ language, pc }: { language: Language; pc: ReturnType<typeof usePcCameras> }) {
@@ -148,13 +208,16 @@ export function UsbCameras({ language, pc }: { language: Language; pc: ReturnTyp
   const { cameras, detect, detecting, error, refresh } = pc;
   return (
     <div className="grid min-w-0 gap-2 sm:gap-4">
+      {pc.managed.state && <ManagedUsbCamera language={language} state={pc.managed.state} refresh={pc.managed.refresh} />}
       {cameras.map(camera => {
         const sameName = cameras.filter(input => input.label === camera.label);
         const name = sameName.length > 1 ? camera.label + " (" + (sameName.indexOf(camera) + 1) + ")" : camera.label;
         return <UsbCamera key={camera.deviceId} deviceId={camera.deviceId} name={name}
           language={language} refresh={refresh} />;
       })}
-      {!cameras.length && error !== "unavailable" && (
+      {pc.unlabeled && (pc.managed.state !== null || pc.managed.denied) && error !== "unavailable" && <Button type="button" size="sm" variant="outline"
+        disabled={detecting} onClick={() => void pc.grantBrowserAccess()}>{t.browserAccess}</Button>}
+      {!cameras.length && !pc.managed.state && !pc.managed.denied && error !== "unavailable" && (
         <div className="px-1">
           <Button type="button" size="sm" variant="outline" aria-label={t.title + " · " + t.detect}
             disabled={detecting} onClick={() => void detect()}>{detecting ? t.detecting : t.detect}</Button>
@@ -163,6 +226,40 @@ export function UsbCameras({ language, pc }: { language: Language; pc: ReturnTyp
       {!cameras.length && error && <p className="px-1 text-sm text-theme-secondary" role="status">{t[error]}</p>}
     </div>
   );
+}
+
+function ManagedUsbCamera({ language, state, refresh }: {
+  language: Language;
+  state: ManagedUsbState;
+  refresh: () => Promise<ManagedUsbState | null | undefined>;
+}) {
+  const t = copy[language];
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  async function toggle(enabled: boolean) {
+    setPending(true);
+    setError(false);
+    try {
+      const response = await fetch(managedUsbApi + "/preview", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }), signal: AbortSignal.timeout(20000),
+      });
+      if (!response.ok) throw new Error("USB preview control failed");
+      await refresh();
+    } catch { setError(true); }
+    finally { setPending(false); }
+  }
+
+  return <CameraTile name={t.managedTitle} subtitle={managedUsbStatus(state, language)} actions={<>
+    <VisionCameraLink language={language} />
+    {!state.legacy && <Switch checked={state.enabled === true} disabled={pending || state.reason === "stopping" || (!state.enabled && state.available !== true)}
+      aria-label={t.managedTitle + " · " + t.power} onCheckedChange={enabled => void toggle(enabled)} />}
+  </>}>
+    <ProviderPreview streaming={state.enabled === true && state.streaming} url={managedUsbApi + "/preview.mjpg"}
+      label={t.managedTitle + " · " + t.preview} language={language}
+      overlay={(getFrame, zoom) => <VisionOverlay active source="rgbd" getFrame={getFrame} style={{ transform: `scale(${zoom})` }} />} />
+    {state.enabled && !state.streaming && <p className="text-sm text-theme-secondary" role="status">{t.noImage}</p>}
+    {error && <p className="text-sm text-theme-secondary" role="status">{t.failed}</p>}
+  </CameraTile>;
 }
 
 export function UsbCamera({ deviceId, name, language, refresh, inventoryLabel }: {

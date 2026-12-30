@@ -7,8 +7,9 @@ import { Button } from "@/components/ui/button";
 import { VisionOverlay } from "@/lib/optional-modules/vision";
 
 import { useCameraFollow } from "./camera-follow";
-import { CameraTile, CameraZoom } from "./camera-tile";
+import { CameraTile, CameraZoom, VisionCameraLink } from "./camera-tile";
 import { api } from "./devices";
+import type { WifiCameraState } from "./camera-source";
 
 type CameraAnalysis = {
   status: string;
@@ -31,6 +32,7 @@ type Direction = keyof typeof directions;
 
 const copy = {
   pl: {
+    unknown: "Stan nieznany", stale: "Stan nieaktualny", starting: "Uruchamianie", expired: "Brak aktualnego obrazu", connected: "Dostępna", unavailable: "Niedostępna", enabled: "Włączona", disabled: "Wyłączona", liveState: "Na żywo", noImage: "Brak obrazu",
     live: "Podgląd na żywo", stopLive: "Zatrzymaj podgląd", liveError: "Brak obrazu z kamery. Sprawdź połączenie z kamerą w sieci lokalnej.",
     move: "Obrót kamery", left: "W lewo", up: "W górę", down: "W dół", right: "W prawo",
     moveError: "Nie udało się wysłać polecenia obrotu kamery.",
@@ -46,6 +48,7 @@ const copy = {
     zoom: "Zoom cyfrowy", resetZoom: "Resetuj zoom",
   },
   en: {
+    unknown: "Unknown status", stale: "Stale status", starting: "Starting", expired: "No current video", connected: "Available", unavailable: "Unavailable", enabled: "Enabled", disabled: "Disabled", liveState: "Live", noImage: "No video",
     live: "Live preview", stopLive: "Stop preview", liveError: "No video received. Check the local network connection to the camera.",
     move: "Move camera", left: "Left", up: "Up", down: "Down", right: "Right",
     moveError: "Could not send the camera movement command.",
@@ -61,6 +64,7 @@ const copy = {
     zoom: "Digital zoom", resetZoom: "Reset zoom",
   },
   de: {
+    unknown: "Zustand unbekannt", stale: "Veralteter Status", starting: "Wird gestartet", expired: "Kein aktuelles Bild", connected: "Verfügbar", unavailable: "Nicht verfügbar", enabled: "Aktiviert", disabled: "Deaktiviert", liveState: "Live", noImage: "Kein Bild",
     live: "Live-Vorschau", stopLive: "Vorschau beenden", liveError: "Kein Bild empfangen. Lokale Netzwerkverbindung zur Kamera prüfen.",
     move: "Kamera bewegen", left: "Nach links", up: "Nach oben", down: "Nach unten", right: "Nach rechts",
     moveError: "Der Bewegungsbefehl konnte nicht gesendet werden.",
@@ -123,7 +127,7 @@ function frameUrl(endpoint: string, capturedAt: string) {
 }
 
 type Preview = "off" | "on" | "failed";
-export type PreviewControl = { preview: Preview; setPreview: (value: Preview) => void };
+export type PreviewControl = { preview: Preview; setPreview: (value: Preview) => void; source?: WifiCameraState; waiting?: boolean };
 
 function PreviewButton({ preview, label, disabled, onClick }: {
   preview: Preview; label: (typeof copy)[keyof typeof copy]; disabled?: boolean; onClick: () => void;
@@ -137,24 +141,41 @@ function PreviewButton({ preview, label, disabled, onClick }: {
 }
 
 export function SmartHomeCameraTile({
-  name, status, entityId, language, available, detailsOpen, power, details, openExpanded,
+  name, status, entityId, language, available, source, waiting, detailsOpen, power, details, openExpanded,
 }: {
   name: string; status: string; entityId: string; language: string; available: boolean;
+  source?: WifiCameraState; waiting?: boolean;
   detailsOpen: boolean; power: ReactNode; details: (control: PreviewControl) => ReactNode; openExpanded: () => void;
 }) {
   const label = copy[language as keyof typeof copy] ?? copy.pl;
-  const [preview, setPreview] = useState<Preview>("off");
+  const enabled = source?.managed ? source.enabled === true : source?.enabled ?? available;
+  const canShow = enabled;
+  const [preview, setPreview] = useState<Preview>(canShow ? "on" : "off");
   const failPreview = useCallback(() => setPreview("failed"), []);
-  if (!available && preview !== "off") setPreview("off");
+  useEffect(() => { setPreview(canShow ? "on" : "off"); }, [canShow]);
+  useEffect(() => {
+    if (source?.streaming) setPreview(current => current === "failed" ? "on" : current);
+  }, [source?.streaming]);
+  useEffect(() => {
+    if (!source?.managed || !source.streaming || preview !== "failed") return;
+    const retry = window.setTimeout(() => setPreview("on"), 3000);
+    return () => window.clearTimeout(retry);
+  }, [source?.managed, source?.streaming, preview]);
+  const control = { preview, setPreview, source, waiting };
+  const imageStatus = source?.reason === "status_stale" ? label.stale : source?.streaming && enabled ? label.liveState : enabled ?
+    source?.reason === "starting" ? label.starting : source?.reason === "frame_expired" ? label.expired : label.noImage : null;
+  const subtitle = source ? [source.available === true ? label.connected : source.available === false ? label.unavailable : label.unknown,
+    source.enabled === true ? label.enabled : source.enabled === false ? label.disabled : source.managed ? null : status, imageStatus].filter(Boolean).join(" · ") : status;
 
-  return <CameraTile name={name} subtitle={status} actions={<>
+  return <CameraTile name={name} subtitle={subtitle} actions={<>
+    <VisionCameraLink language={language} />
     {power}
-    {details({ preview, setPreview })}
+    {details(control)}
   </>}>
-    {available && !detailsOpen && <>
+    {canShow && !detailsOpen && <>
       <PreviewButton preview={preview} label={label}
         onClick={() => setPreview(preview === "on" ? "off" : "on")} />
-      {preview === "on" && <CameraDetails entityId={entityId} language={language} canLive cameraOn inline
+      {preview === "on" && <CameraDetails entityId={entityId} language={language} canLive cameraOn inline control={control}
         onInlineError={failPreview} expanded={false} setExpanded={openExpanded} />}
       {preview === "failed" && <p className="text-sm text-theme-secondary" role="status">{label.liveError}</p>}
     </>}
@@ -180,7 +201,8 @@ export function CameraDetails({
   const previousExpanded = useRef(expanded);
   const { analysis, endpoint } = useCameraAnalysis(entityId, !inline);
   const follow = useCameraFollow(endpoint, language);
-  const liveUrl = endpoint + "/live";
+  const managed = control?.source?.managed === true;
+  const liveUrl = endpoint + "/live" + (managed ? "?existing_only=true" : "");
   const attachLiveImage = useCallback((element: HTMLImageElement | null) => {
     if (!element) return;
     if (element.getAttribute("src") !== liveUrl) element.src = liveUrl;
@@ -232,8 +254,10 @@ export function CameraDetails({
     }
   }
 
-  const liveRequested = Boolean(canLive && cameraOn && live);
-  const showLive = liveRequested && visible && !previewError;
+  const powered = managed ? control?.source?.enabled === true : cameraOn;
+  const liveRequested = Boolean(canLive && powered && live);
+  const awaitingProvider = control?.waiting || (managed && !control?.source?.streaming);
+  const showLive = liveRequested && visible && !previewError && !awaitingProvider;
   const failLive = useCallback(() => {
     if (onInlineError) onInlineError();
     else setPreview?.("failed");
@@ -259,7 +283,7 @@ export function CameraDetails({
 
   if (analysis === "disabled" && !canLive) return null;
   const data = typeof analysis === "object" ? analysis : undefined;
-  const capturedAt = cameraOn && data?.captured_at !== failedFrame ? data?.captured_at : null;
+  const capturedAt = powered && (!managed || control?.source?.streaming) && data?.captured_at !== failedFrame ? data?.captured_at : null;
   const image = showLive ? liveUrl : capturedAt ? frameUrl(endpoint, capturedAt) : null;
   const message = analysis === "error" ? label.ha_unavailable : !data ? label.analysisLoading
     : data.readability ? label[data.readability] : label[data.status as keyof typeof label] ?? label.waiting;
@@ -278,6 +302,7 @@ export function CameraDetails({
     {!inline && !expanded && <h3 className="text-sm font-medium text-theme-primary">{label.title}</h3>}
     {canLive && !inline && <PreviewButton label={label} disabled={!cameraOn}
       preview={control?.preview ?? "off"} onClick={() => setPreview?.(liveRequested ? "off" : "on")} />}
+    {liveRequested && awaitingProvider && <p role="status" className="text-sm text-theme-secondary">{control?.waiting ? label.loading : label.noImage}</p>}
     {cameraOn && previewError && <p role="status" className="text-sm text-theme-secondary">{label.liveError}</p>}
     {image && (
       <div className="relative mx-auto aspect-video w-full max-w-[max(10rem,calc((85dvh_-_8rem)*16/9))] overflow-hidden rounded-xl border border-theme bg-black">

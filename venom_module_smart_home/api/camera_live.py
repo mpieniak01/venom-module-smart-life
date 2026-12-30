@@ -15,6 +15,7 @@ from .camera_follow import MAX_GAP, Direction, Follow, FollowSample
 
 MAX_JPEG = 512_000
 FRAME_TIMEOUT = 15
+PREVIEW_FRESH_SECONDS = 3
 
 
 class CameraMovement(BaseModel):
@@ -34,13 +35,18 @@ class _Preview:
     follow: Follow | None = None
     viewers: int = 0
     ending: bool = False
+    status_changed: Callable[[], None] | None = None
 
     def publish(self, frame: bytes) -> None:
         if frame != self.frame:
             self.visual_serial += 1
+        now = monotonic()
+        resumed = self.frame is None or now - self.published >= PREVIEW_FRESH_SECONDS
         self.frame = frame
         self.serial += 1
-        self.published = monotonic()
+        self.published = now
+        if resumed and self.status_changed:
+            self.status_changed()
         self.changed.set()
         self.changed = asyncio.Event()
 
@@ -93,7 +99,10 @@ async def _stop_preview(
 
 
 class CameraLive:
-    def __init__(self, executable: str, config: str, ffmpeg: str) -> None:
+    def __init__(
+        self, executable: str, config: str, ffmpeg: str,
+        *, status_changed: Callable[[], None] | None = None,
+    ) -> None:
         self.executable = executable
         self.config = config
         self.ffmpeg = ffmpeg
@@ -103,6 +112,7 @@ class CameraLive:
         self.manual_commands = 0
         self._preview: _Preview | None = None
         self._managed: asyncio.Task[None] | None = None
+        self.status_changed = status_changed or (lambda: None)
 
     async def _produce(self, preview: _Preview) -> None:
         async with self.lock:
@@ -143,6 +153,7 @@ class CameraLive:
                 preview.process = None
                 preview.frame = None
                 preview.changed.set()
+                self.status_changed()
                 cleanup = asyncio.create_task(_stop_preview(camera, encoder))
                 try:
                     await asyncio.shield(cleanup)
@@ -167,16 +178,29 @@ class CameraLive:
     def preview_active(self) -> bool:
         return self._active() is not None
 
+    @property
+    def preview_frame_age(self) -> float | None:
+        preview = self._active()
+        if preview is None or preview.frame is None:
+            return None
+        return max(0.0, monotonic() - preview.published)
+
     async def stream(self, *, existing_only: bool = False) -> AsyncGenerator[bytes, None]:
         preview = self._active()
         if preview is None:
             if existing_only:
                 return
-            preview = _Preview()
+            preview = _Preview(status_changed=self.status_changed)
             task = asyncio.create_task(self._produce(preview))
-            task.add_done_callback(lambda _: preview.changed.set())
+
+            def done(_: asyncio.Task[None]) -> None:
+                preview.changed.set()
+                self.status_changed()
+
+            task.add_done_callback(done)
             preview.task = task
             self._preview = preview
+            self.status_changed()
 
         preview.viewers += 1
         try:
@@ -195,6 +219,7 @@ class CameraLive:
             if preview.viewers == 0 and preview.task and not preview.task.cancelling():
                 preview.task.cancel()
                 preview.changed.set()
+                self.status_changed()
 
     async def snapshot(self, capture: Callable[[], Awaitable[bytes]]) -> bytes:
         deadline = asyncio.get_running_loop().time() + FRAME_TIMEOUT

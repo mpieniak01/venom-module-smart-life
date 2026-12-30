@@ -132,7 +132,7 @@ test("keeps full metres in period summaries and kilometres in short readings", (
 });
 
 function mockWithoutWeather(t, handler) {
-  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation"
+  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true"
     ? Promise.resolve(new Response(null, { status: 404 }))
     : path.endsWith("/weather/capabilities") || path.endsWith("/smart-tv/capabilities")
     ? Promise.resolve(Response.json({ enabled: false }))
@@ -997,7 +997,7 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(document.querySelector("#smart-life-panel-activity [data-smart-life-loading]"));
   assert.equal(screen.queryByRole("region", { name: "Kroki" }), null);
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "30d" } });
+  fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "30d" } });
   const steps = within(await screen.findByRole("region", { name: "Kroki" }));
   assert.ok(await steps.findByText("271 / 271"));
   assert.ok(steps.getByRole("img", { name: "Kroki" }));
@@ -1037,7 +1037,7 @@ test("only requests personal activity after selecting the enabled tab and uses t
   assert.ok(stress.getByText("271"));
   assert.ok(stress.getByText(/Średnia okresu · Dni z danymi 1/));
   assert.equal(screen.queryByText("Dodatkowe pomiary"), null);
-  fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
+  fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
   await waitFor(() => assert.equal(requests.at(-1).period, "24h"));
   const hourly = within(await screen.findByRole("region", { name: "Kroki" }));
   assert.ok(await hourly.findByText("271"));
@@ -1067,7 +1067,7 @@ test("uses the same 24-hour axis for sparse pulse readings and hourly activity t
   });
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
-  fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
+  fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
   const canvas = async name => await screen.findByRole("img", { name });
   const stepsCanvas = await canvas("Kroki");
   const pulseCanvas = await canvas("Tętno");
@@ -1105,7 +1105,7 @@ test("shows today's Health Connect total above the hourly chart for both live fi
 
   render(createElement(SmartHomePage));
   fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
-  fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
+  fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
   const steps = within(await screen.findByRole("region", { name: "Kroki" }));
   const total = new Intl.NumberFormat("pl").format(1295);
   assert.ok(await steps.findByText(total));
@@ -1451,6 +1451,7 @@ test("opens Weather as a third tab, keeps current data and switches the historic
   let homeReads = 0;
   t.mock.method(globalThis, "fetch", async (path, options) => {
     const url = new URL(path, "http://localhost");
+    if (path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status" || path === "/api/loona/v1/camera/control" || path === "/api/v1/rider/camera/power?refresh=true") return new Response(null, { status: 404 });
     if (path.endsWith("/devices")) {
       homeReads += 1;
       return Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
@@ -1675,12 +1676,12 @@ test("keeps the Monitoring tile compact and preserves mobile camera details", as
   const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
   assert.equal(tile.getAllByRole("switch").length, 1);
   assert.equal(tile.getByRole("switch", { name: "Monitoring · Praca kamery" }).getAttribute("aria-checked"), "true");
-  assert.ok(tile.getByRole("button", { name: "Podgląd na żywo" }));
+  assert.ok(tile.getByRole("button", { name: "Zatrzymaj podgląd" }));
   assert.equal(tile.queryByRole("img"), null);
   fireEvent.click(tile.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
   const dialog = within(await screen.findByRole("dialog"));
   assert.equal(dialog.queryByRole("switch", { name: "Monitoring · Praca kamery" }), null);
-  assert.ok(await dialog.findByRole("img", { name: "Klatka przekazana do analizy" }));
+  assert.ok(await dialog.findByRole("img", { name: "Podgląd na żywo" }));
 });
 
 test("shows live preview and arrows in the Monitoring tile and in enlarged details", async (t) => {
@@ -1725,7 +1726,7 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   const preview = within(panel);
   const power = preview.getByRole("switch", { name: "Monitoring · Praca kamery" });
   const liveImage = { name: "Podgląd na żywo" };
-  const toggle = preview.getByRole("button", liveImage);
+  const toggle = preview.getByRole("button", { name: "Zatrzymaj podgląd" });
   assert.equal(power.getAttribute("aria-checked"), "true");
   assert.equal(preview.queryByRole("img", liveImage), null);
 
@@ -1741,7 +1742,7 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
     return preview.findByRole("img", liveImage);
   }
 
-  fireEvent.click(toggle);
+  await waitFor(() => assert.ok(panel.querySelector('img[src$="/live"]')));
   fireEvent.error(panel.querySelector('img[src$="/live"]'));
   assert.ok(preview.getByText(/Brak obrazu z kamery/));
   assert.equal(power.getAttribute("aria-checked"), "true");
@@ -1916,7 +1917,7 @@ test("shows Wi-Fi heart-rate results, failure and stale reports separately", asy
   fireEvent.click(screen.getByText("Szczegóły importu"));
   assert.ok(screen.getByText("127/143"));
   for (const [value, label] of [["30d", "Błąd pobierania"], ["90d", "Telefon niedostępny"], ["24h", "Brak aktualnego raportu"]]) {
-    fireEvent.change(screen.getByRole("combobox", { name: "Zakres aktywności" }), { target: { value } });
+    fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value } });
     assert.ok(await screen.findByText(label));
   }
 });
@@ -2077,4 +2078,81 @@ test("confirming a second TV does not release the first TV power switch", async 
   assert.equal(first.disabled, true);
   assert.equal(second.disabled, false);
   assert.ok(screen.getByText("Oczekiwanie na potwierdzenie zmiany stanu."));
+});
+
+
+test("managed Xiaomi retains confirmed state after an unconfirmed or refused power command", async t => {
+  const originalSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: class { close() {} },
+  });
+  t.after(() => {
+    cleanup();
+    if (originalSocket) Object.defineProperty(globalThis, "WebSocket", originalSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+  const camera = { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+    device_type: "camera", camera_live: true };
+  const status = { entity_id: camera.entity_id, available: true, enabled: true, streaming: true,
+    active: true, managed: true, frame_age_seconds: 0.1 };
+  let response = "unconfirmed";
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([camera]);
+    if (path.endsWith("/camera-previews")) return Response.json([status]);
+    if (path.endsWith("/power")) {
+      assert.deepEqual(JSON.parse(request.body), { state: "off" });
+      if (response === "refused") return new Response(null, { status: 403 });
+      if (response === "timeout") throw new Error("timeout");
+      if (response === "confirmed") { status.enabled = false; status.streaming = false; }
+      return Response.json({ device: { ...camera, state: "off" }, confirmed: response === "confirmed" });
+    }
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
+  const toggle = tile.getByRole("switch", { name: "Monitoring · Praca kamery" });
+  await waitFor(() => assert.match(toggle.getAttribute("aria-checked"), /true/));
+  await waitFor(() => assert.match(document.querySelector('article[aria-label="Monitoring"] img')?.src ?? "", /existing_only=true/));
+  for (const outcome of ["unconfirmed", "refused", "timeout"]) {
+    response = outcome;
+    await act(async () => fireEvent.click(toggle));
+    await screen.findByText(/Nie udało się potwierdzić polecenia/);
+    assert.equal(toggle.getAttribute("aria-checked"), "true");
+    assert.equal(toggle.disabled, false);
+  }
+  response = "confirmed";
+  await act(async () => fireEvent.click(toggle));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  assert.equal(document.querySelector('article[aria-label="Monitoring"] img'), null);
+});
+
+
+test("legacy camera drops preview and stale power on Home Assistant loss and provider authorization denial", async t => {
+  t.after(cleanup);
+  const camera = { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+    device_type: "camera", camera_live: true };
+  let online = true;
+  let denied = false;
+  mockFetch(t, async path => {
+    if (path === "/api/v1/smart-home/devices") return online ? Response.json([camera])
+      : Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
+    if (path.endsWith("/camera-previews")) return new Response(null, { status: denied ? 403 : 404 });
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
+  const toggle = tile.getByRole("switch", { name: "Monitoring · Praca kamery" });
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "true"));
+  online = false;
+  await act(async () => fireEvent.click(within(document.querySelector("[data-smart-life-header]")).getByRole("button", { name: "Odśwież" })));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  assert.equal(toggle.disabled, true);
+  assert.equal(tile.queryByRole("img"), null);
+  online = true;
+  denied = true;
+  await act(async () => fireEvent.click(within(document.querySelector("[data-smart-life-header]")).getByRole("button", { name: "Odśwież" })));
+  await waitFor(() => assert.equal(toggle.disabled, true));
+  assert.equal(toggle.getAttribute("aria-checked"), "false");
+  assert.equal(tile.queryByRole("img"), null);
 });
