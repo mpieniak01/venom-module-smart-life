@@ -257,12 +257,20 @@ class CameraLive:
         async with self.commands:
             preview = self._active()
             if preview:
-                await preview.next_frame(0)
-                process = preview.process
-                if process is not None and process.stdin is not None:
-                    process.stdin.write(direction.encode("ascii") + b"\n")
-                    await asyncio.wait_for(process.stdin.drain(), FRAME_TIMEOUT)
-                    return
+                try:
+                    await preview.next_frame(0)
+                except (ValueError, TimeoutError):
+                    # A failed preview must release the camera before a standalone move.
+                    task = preview.task
+                    if task and not task.done() and not task.cancelling() and not preview.ending:
+                        task.cancel()
+                        preview.changed.set()
+                else:
+                    process = preview.process
+                    if process is not None and process.stdin is not None:
+                        process.stdin.write(direction.encode("ascii") + b"\n")
+                        await asyncio.wait_for(process.stdin.drain(), FRAME_TIMEOUT)
+                        return
             async with self.lock:
                 await execute(self.executable, "--move", direction, self.config)
 

@@ -340,3 +340,41 @@ def test_existing_preview_survives_ha_transport_error(monkeypatch):
         assert inactive.value.detail == "camera_preview_inactive"
 
     asyncio.run(exercise())
+
+
+def test_managed_preview_failure_preserves_standalone_movement(monkeypatch):
+    live = CameraLive("camera", "config", "encoder")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    commands = []
+
+    async def produce(preview):
+        async with live.lock:
+            started.set()
+            await release.wait()
+
+    async def failed_frame(_after):
+        raise TimeoutError("No first frame")
+
+    async def fallback(*command):
+        assert live.lock.locked()
+        assert not live.preview_active
+        commands.append(command)
+        return b""
+
+    monkeypatch.setattr(live, "_produce", produce)
+
+    async def exercise():
+        try:
+            async with asyncio.timeout(4):
+                live.maintain_preview()
+                await started.wait()
+                assert live._preview is not None
+                monkeypatch.setattr(live._preview, "next_frame", failed_frame)
+                await live.move("right", fallback)
+                assert commands == [("camera", "--move", "right", "config")]
+        finally:
+            release.set()
+            await live.close()
+
+    asyncio.run(exercise())
