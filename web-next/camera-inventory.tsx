@@ -6,6 +6,8 @@ import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 
 import { questStatus, type QuestState } from "./quest-camera";
+import { robotCameraStatus } from "./robot-cameras";
+import type { RobotController } from "./robot-camera-control";
 import { CameraDetails } from "./camera-details";
 import type { WifiCameraState } from "./camera-source";
 import { api, type Device } from "./devices";
@@ -118,7 +120,7 @@ function HomeCameraTest({ language, device, state }: { language: Language; devic
   </div>;
 }
 
-export function CameraInventory({ language, devices, pc, states, offline, wifiStates, wifiDenied, quest }: {
+export function CameraInventory({ language, devices, pc, states, offline, wifiStates, wifiDenied, quest, robots }: {
   language: Language;
   devices: Device[];
   pc: ReturnType<typeof usePcCameras>;
@@ -127,6 +129,7 @@ export function CameraInventory({ language, devices, pc, states, offline, wifiSt
   wifiStates: WifiCameraState[];
   wifiDenied: boolean;
   quest?: QuestState | null;
+  robots?: RobotController["states"];
 }) {
   const t = copy[language];
   const row = "flex flex-wrap items-center justify-between gap-2";
@@ -195,15 +198,18 @@ export function CameraInventory({ language, devices, pc, states, offline, wifiSt
         <li className={row + " py-2"}>
           <div>
             <h3><Link href="/rider" prefetch={false} className="font-medium text-theme-primary underline underline-offset-4">Rider-Pi</Link></h3>
-            <p className="text-theme-secondary">{t.robot}</p>
+            <p className="text-theme-secondary">{robots?.rider ? robotCameraStatus(robots.rider, language) : t.robot}</p>
           </div>
-          <CheckAvailability name="Rider-Pi" language={language} check={async () => {
+          {!robots?.rider && <CheckAvailability name="Rider-Pi" language={language} check={async () => {
             const status = await readStatus<{ connection?: { status?: string } }>("/api/v1/rider/status");
             if (status.connection?.status === "offline") return t.riderOffline;
             return status.connection?.status === "online" ? t.riderOnline : t.unavailable;
-          }} />
+          }} />}
         </li>
-        <li className="py-2"><LoonaReservationControls language={language} /></li>
+        <li className="py-2">
+          {robots?.loona && <p className="mb-1 text-theme-secondary">Loona · {robotCameraStatus(robots.loona, language)}</p>}
+          <LoonaReservationControls language={language} />
+        </li>
       </ul>
     </section>
   );

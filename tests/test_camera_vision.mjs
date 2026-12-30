@@ -8,7 +8,8 @@ import { createElement } from "react";
 const load = createRequire(import.meta.url);
 const { CameraDetails, SmartHomeCameraTile } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-details.tsx");
 const { CameraInventory } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-inventory.tsx");
-const { QuestCamera, useQuestCamera } = load("../../../web-next/optional-modules/venom-module-smart-life/quest-camera.tsx");
+const { parseQuestState, QuestCamera, useQuestCamera } = load("../../../web-next/optional-modules/venom-module-smart-life/quest-camera.tsx");
+const { RobotCameras, useRobotCameras } = load("../../../web-next/optional-modules/venom-module-smart-life/robot-cameras.tsx");
 const { UsbCamera, UsbCameras, usePcCameras } = load("../../../web-next/optional-modules/venom-module-smart-life/usb-camera.tsx");
 
 function fakeVision(t) {
@@ -303,6 +304,14 @@ test("Quest displays only shared provider frames and removes them on STOP, permi
   assert.equal(card.querySelector("img"), null);
   await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "next" }) }));
   assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "next", streaming: false,
+    reason: "depth_only", frame_age_seconds: null }) }));
+  assert.equal(card.querySelector("img"), null);
+  assert.equal(screen.queryByRole("slider"), null);
+  assert.ok(screen.getByText(/Tylko głębia/));
+  assert.ok(screen.getByText("Udostępnij obraz RGB w goglach"));
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "next" }) }));
+  assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
   const staleMessage = socket.onmessage;
   response = () => new Response(null, { status: 403 });
   await act(async () => fireEvent.click(screen.getByText("Refresh")));
@@ -322,6 +331,71 @@ test("Quest displays only shared provider frames and removes them on STOP, permi
   await act(async () => fireEvent.click(screen.getByText("Refresh")));
   assert.equal(screen.queryByRole("article", { name: "Quest 3" }), null);
   assert.equal(sockets.length, 2);
+});
+
+test("CAM-05: additive depth and pose metadata cannot change the Smart Life RGB viewer", t => {
+  t.after(cleanup);
+  const live = { source_id: "quest", available: true, enabled: true, streaming: true,
+    reason: "live", frame_age_seconds: 0.1, session_id: "operator-session" };
+  // Vision observations belong to preview frames; the RGB viewer also ignores them if included in a status snapshot.
+  const metadata = { environment_observation: { version: 1, source_id: "quest", session_id: live.session_id,
+    sequence: 1 } };
+  const camera = (state, language = "en") => createElement(QuestCamera, { state: parseQuestState(state), language });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async path => { calls.push(path); return new Response(null, { status: 404 }); });
+  assert.deepEqual(parseQuestState({ ...live, ...metadata }), parseQuestState(live));
+  const view = render(camera({ ...live, ...metadata }));
+  const card = screen.getByRole("article", { name: "Quest 3" });
+  const image = card.querySelector("img");
+  assert.match(image.src, /quest\/preview\.mjpg$/);
+  assert.equal(card.querySelectorAll("img").length, 1);
+  assert.equal(screen.getByRole("link", { name: "Open Vision" }).getAttribute("href"), "/vision");
+  fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+  assert.equal(screen.getByRole("slider", { name: "Digital zoom" }).value, "1.5");
+
+  view.rerender(camera({ ...live, environment_observation: { ...metadata.environment_observation, sequence: 2 } }));
+  assert.equal(card.querySelector("img"), image);
+  assert.equal(screen.getByRole("slider", { name: "Digital zoom" }).value, "1.5");
+  view.rerender(camera(live, "pl"));
+  assert.equal(card.querySelector("img"), image);
+  assert.equal(screen.getByRole("slider", { name: "Zoom cyfrowy" }).value, "1.5");
+  assert.ok(screen.getByText(/Na żywo/));
+
+  view.rerender(camera({ ...live, streaming: false, reason: "depth_only", frame_age_seconds: null }));
+  assert.equal(card.querySelector("img"), null);
+  assert.equal(screen.queryByRole("slider"), null);
+  assert.ok(screen.getByText(/Depth only/));
+  assert.ok(screen.getByText("Share the RGB image in the headset"));
+  view.rerender(camera(live));
+  assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
+  assert.equal(screen.getByRole("slider", { name: "Digital zoom" }).value, "1.5");
+
+  view.rerender(camera({ ...live, ...metadata, enabled: false, streaming: false, reason: "stopped" }));
+  assert.equal(card.querySelector("img"), null);
+  assert.equal(screen.queryByRole("slider"), null);
+  assert.deepEqual(calls, []);
+});
+
+test("camera tile constrains its grid and lets localized status and controls wrap independently", t => {
+  t.after(cleanup);
+  const source = { available: true, enabled: true, streaming: true, managed: true, active: true, frame_age_seconds: 0.1 };
+  const props = { name: "Monitoring", status: "Enabled", entityId: "switch.camera", available: true, source,
+    detailsOpen: false, details: () => createElement("button", null, "Details"), openExpanded: () => {},
+    power: createElement("button", null, "Power") };
+  const view = render(createElement(SmartHomeCameraTile, { ...props, language: "pl" }));
+  const card = screen.getByRole("article", { name: "Monitoring" });
+  const header = card.querySelector("header");
+  assert.ok(card.classList.contains("grid-cols-1"));
+  assert.ok(header.classList.contains("flex-wrap"));
+  assert.ok(header.firstElementChild.classList.contains("min-w-0"));
+  assert.ok(header.firstElementChild.classList.contains("flex-[1_1_10rem]"));
+  assert.ok(screen.getByText("Dostępna · Włączona · Na żywo").classList.contains("break-words"));
+  assert.ok(screen.getByRole("button", { name: "Power" }));
+  assert.ok(screen.getByRole("button", { name: "Details" }));
+  const image = card.querySelector("img");
+  view.rerender(createElement(SmartHomeCameraTile, { ...props, language: "en" }));
+  assert.ok(screen.getByText("Available · Enabled · Live").classList.contains("break-words"));
+  assert.equal(card.querySelector("img"), image);
 });
 
 test("two Wi-Fi cameras and two viewers have independent power and image state", async t => {
@@ -403,4 +477,73 @@ test("camera inventory never substitutes stale power or exposes unmanaged previe
   view.rerender(createElement(CameraInventory, { ...props, offline: true, wifiStates: [] }));
   assert.ok(screen.getByText(/Home Assistant · Stan niedostępny/));
   assert.equal(screen.queryByRole("button", { name: "Monitoring · Testuj obraz" }), null);
+});
+
+
+test("Quest control disables all measurements and restores only consented sensors after confirmation", async t => {
+  t.after(cleanup);
+  const allowed = { rgb: true, depth: false, pose: true };
+  const off = { rgb: false, depth: false, pose: false };
+  const control = { available: true, can_control: true, state: "active", desired: allowed, actual: allowed,
+    revision: 3, applied_revision: 3, reason: "active", capabilities: allowed, streaming: true };
+  const camera = (value) => createElement(QuestCamera, {
+    language: "en", state: parseQuestState({ source_id: "quest", available: true,
+      enabled: value.state === "active", streaming: value.streaming, control: value }),
+  });
+  const commands = [];
+  t.mock.method(globalThis, "fetch", async (path, req) => {
+    assert.equal(path, "/api/vision/v1/quest/control");
+    assert.equal(req.method, "PUT");
+    const body = JSON.parse(req.body);
+    commands.push(body);
+    return Response.json({ ...control, state: body.rgb ? "starting" : "stopping", revision: body.expected_revision + 1 });
+  });
+  const view = render(camera(control));
+  assert.deepEqual(commands, []);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Disable measurements" })));
+  assert.deepEqual(commands, [{ ...off, expected_revision: 3 }]);
+  assert.equal(screen.getByRole("button", { name: "Disable measurements" }).disabled, true);
+  view.rerender(camera({ ...control, state: "stopping", desired: off, revision: 4, streaming: false }));
+  assert.equal(screen.getByRole("button", { name: "Disable measurements" }).disabled, true);
+  assert.equal(screen.getByRole("article", { name: "Quest 3" }).querySelector("img"), null);
+  view.rerender(camera({ ...control, state: "idle", desired: off, actual: off, revision: 4, applied_revision: 4, streaming: false }));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Enable measurements" })));
+  assert.deepEqual(commands, [{ ...off, expected_revision: 3 }, { ...allowed, expected_revision: 4 }]);
+  view.rerender(camera({ ...control, state: "starting", actual: off, revision: 5, applied_revision: 4, streaming: false }));
+  assert.equal(screen.getByRole("button", { name: "Disable measurements" }).disabled, false);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Disable measurements" })));
+  assert.deepEqual(commands.at(-1), { ...off, expected_revision: 5 });
+  view.rerender(camera({ ...control, state: "unavailable", available: null, actual: null, can_control: false, streaming: false }));
+  assert.equal(screen.queryByText("Waiting for headset confirmation"), null);
+});
+
+
+
+test("Robot controls use confirmed provider state and do not start a preview on mount", async t => {
+  t.after(cleanup);
+  const loona = { available: true, enabled: true, streaming: false, reason: "idle", controllable: true,
+    reservation_generation: 7, controls: { camera: true, microphone: true }, media_id: null };
+  const rider = { available: true, enabled: false, streaming: false, reason: "stopped", controllable: true,
+    session: "test-session", revision: 3 };
+  const commands = [];
+  t.mock.method(globalThis, "fetch", async (path, req) => {
+    if (path === "/api/v1/rider/camera/power?refresh=true") return Response.json(rider);
+    if (path === "/api/loona/v1/camera/control" && req.method !== "POST") return Response.json(loona);
+    assert.equal(path, "/api/loona/v1/camera/control");
+    assert.equal(req.method, "POST");
+    commands.push(JSON.parse(req.body));
+    return Response.json({ ...loona, enabled: false, controls: { ...loona.controls, camera: false } });
+  });
+  function Harness() { return createElement(RobotCameras, { controller: useRobotCameras(true, 0), language: "en" }); }
+  render(createElement(Harness));
+  await screen.findByRole("article", { name: "Rider-Pi" });
+  const tile = screen.getByRole("article", { name: "Loona" });
+  assert.equal(document.querySelectorAll("img").length, 0);
+  assert.deepEqual(commands, []);
+  const camera = tile.querySelector('input[type="checkbox"]');
+  assert.equal(camera.checked, true);
+  await act(async () => fireEvent.click(camera));
+  assert.deepEqual(commands, [{ key: "camera", enabled: false, reservation_generation: 7 }]);
+  assert.equal(camera.checked, false);
+  assert.equal(tile.querySelectorAll("img").length, 0);
 });

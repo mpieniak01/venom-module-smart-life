@@ -12,7 +12,7 @@ import { currentCameraSource, useCameraFeed, type CameraSourceState } from "./ca
 const copy = {
   pl: {
     title: "USB tej przeglądarki", managedTitle: "USB RGB / IR", connected: "Podłączona", disconnected: "Odłączona", unknown: "Stan nieznany", enabled: "Włączona", disabled: "Wyłączona", streaming: "Na żywo", noImage: "Brak obrazu", power: "Włącz kamerę", test: "Testuj obraz", endTest: "Zakończ test", detect: "Wykryj kamery", detecting: "Wykrywanie kamer…",
-    browserAccess: "Zezwól na kamery przeglądarki", stale: "Stan nieaktualny",
+    browserAccess: "Zezwól na kamery przeglądarki", stale: "Stan nieaktualny", stopping: "Zatrzymywanie kamery",
     preview: "Podgląd na żywo", opening: "Otwieranie kamery…", retry: "Sprawdź ponownie",
     zoom: "Zoom cyfrowy", resetZoom: "Resetuj zoom",
     unavailable: "Dostęp do kamer wymaga localhost lub HTTPS.",
@@ -22,7 +22,7 @@ const copy = {
   },
   en: {
     title: "USB in this browser", managedTitle: "USB RGB / IR", connected: "Connected", disconnected: "Disconnected", unknown: "Unknown status", enabled: "Enabled", disabled: "Disabled", streaming: "Live", noImage: "No video", power: "Enable camera", test: "Test video", endTest: "End test", detect: "Detect cameras", detecting: "Detecting cameras…",
-    browserAccess: "Allow browser cameras", stale: "Stale status",
+    browserAccess: "Allow browser cameras", stale: "Stale status", stopping: "Stopping camera",
     preview: "Live preview", opening: "Opening camera…", retry: "Check again",
     zoom: "Digital zoom", resetZoom: "Reset zoom",
     unavailable: "Camera access requires localhost or HTTPS.",
@@ -32,7 +32,7 @@ const copy = {
   },
   de: {
     title: "USB in diesem Browser", managedTitle: "USB RGB / IR", connected: "Verbunden", disconnected: "Getrennt", unknown: "Zustand unbekannt", enabled: "Aktiviert", disabled: "Deaktiviert", streaming: "Live", noImage: "Kein Bild", power: "Kamera aktivieren", test: "Bild testen", endTest: "Test beenden", detect: "Kameras erkennen", detecting: "Kameras werden erkannt…",
-    browserAccess: "Browser-Kameras erlauben", stale: "Veralteter Status",
+    browserAccess: "Browser-Kameras erlauben", stale: "Veralteter Status", stopping: "Kamera wird gestoppt",
     preview: "Live-Vorschau", opening: "Kamera wird geöffnet…", retry: "Erneut prüfen",
     zoom: "Digitalzoom", resetZoom: "Zoom zurücksetzen",
     unavailable: "Kamerazugriff erfordert localhost oder HTTPS.",
@@ -74,6 +74,8 @@ const managedUsbLabel = /0c45:6375/i;
 
 export type ManagedUsbState = CameraSourceState & {
   connected?: boolean | null;
+  requested_enabled?: boolean | null;
+  capture_active?: boolean | null;
   legacy?: boolean;
   preview_rgb?: { width: number; height: number; fresh: boolean } | null;
 };
@@ -89,6 +91,8 @@ function parseManagedUsb(value: unknown): ManagedUsbState | null {
     frame_age_seconds: state.frame_age_seconds ?? null,
     preview_rgb: state.preview_rgb,
     reason: state.reason,
+    requested_enabled: state.requested_enabled,
+    capture_active: state.capture_active,
     legacy: !("enabled" in state && "streaming" in state),
   };
 }
@@ -96,7 +100,7 @@ function parseManagedUsb(value: unknown): ManagedUsbState | null {
 export function managedUsbStatus(state: ManagedUsbState, language: Language) {
   const t = copy[language];
   const availability = state.available === true ? t.connected : state.available === false ? t.disconnected : t.unknown;
-  const power = state.enabled === true ? t.enabled : state.enabled === false ? t.disabled : t.unknown;
+  const power = state.reason === "stopping" ? t.stopping : state.enabled === true ? t.enabled : state.enabled === false ? t.disabled : t.unknown;
   return [availability, power, state.reason === "status_stale" ? t.stale : state.streaming ? t.streaming : state.enabled ? t.noImage : null]
     .filter(Boolean).join(" · ");
 }
@@ -247,7 +251,7 @@ function ManagedUsbCamera({ language, state, refresh }: {
 
   return <CameraTile name={t.managedTitle} subtitle={managedUsbStatus(state, language)} actions={<>
     <VisionCameraLink language={language} />
-    {!state.legacy && <Switch checked={state.enabled === true} disabled={pending || (!state.enabled && state.available !== true)}
+    {!state.legacy && <Switch checked={state.enabled === true} disabled={pending || state.reason === "stopping" || (!state.enabled && state.available !== true)}
       aria-label={t.managedTitle + " · " + t.power} onCheckedChange={enabled => void toggle(enabled)} />}
   </>}>
     <ProviderPreview streaming={state.enabled === true && state.streaming} url={managedUsbApi + "/preview.mjpg"}

@@ -13,18 +13,18 @@ export function CameraTile({ name, subtitle, actions, children }: {
   children?: ReactNode;
 }) {
   return (
-    <article aria-label={name} className="glass-panel grid min-w-0 content-start gap-3 self-start rounded-2xl p-3 sm:p-4">
-      <header className="flex min-h-11 items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+    <article aria-label={name} className="glass-panel grid min-w-0 grid-cols-1 content-start gap-3 self-start rounded-2xl p-3 sm:p-4">
+      <header className="flex min-h-11 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
           <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-theme-overlay text-theme-muted">
             <Camera className="size-5" aria-hidden />
           </span>
           <div className="min-w-0">
             <h2 className="truncate font-semibold text-theme-primary" title={name}>{name}</h2>
-            <p className="truncate text-xs text-theme-secondary" title={subtitle}>{subtitle}</p>
+            <p className="break-words text-xs text-theme-secondary" title={subtitle}>{subtitle}</p>
           </div>
         </div>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>}
       </header>
       {children}
     </article>

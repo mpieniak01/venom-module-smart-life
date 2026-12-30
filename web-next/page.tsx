@@ -15,6 +15,7 @@ import { SmartHomeCameraTile } from "./camera-details";
 import { parseWifiCameraStates, currentCameraSource, useCameraFeed } from "./camera-source";
 import { CameraInventory, cameraInventoryTitle, isCameraDevice } from "./camera-inventory";
 import { QuestCamera, useQuestCamera } from "./quest-camera";
+import { RobotCameras, useRobotCameras } from "./robot-cameras";
 import { UsbCameras, usePcCameras } from "./usb-camera";
 import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./device-details";
 import { HomeMapButton, supportsVacuumMap } from "./vacuum-map";
@@ -454,6 +455,7 @@ export default function SmartHomePage() {
         void pcCameras.managed.refresh(true);
         void pcCameras.refresh();
         void quest.refresh();
+        setRobotRevision(value => value + 1);
       }
     }
     void refresh(true);
@@ -467,6 +469,8 @@ export default function SmartHomePage() {
   const showUsb = !embedded && showCameraTiles;
   const pcCameras = usePcCameras(showUsb);
   const quest = useQuestCamera(showUsb);
+  const [robotRevision, setRobotRevision] = useState(0);
+  const robotCameras = useRobotCameras(showUsb, robotRevision);
   const cameraFeed = useCameraFeed(showCameraTiles && allDevices.some(device => device.camera_live), api + "/camera-previews", api + "/camera-previews/ws", parseWifiCameraStates);
   const wifiStates = cameraFeed.state?.map(source => currentCameraSource(source, cameraFeed.fresh));
   const monitoring = visibleDevices.find(device => isCameraDevice(device) && device.camera_live)
@@ -791,6 +795,7 @@ export default function SmartHomePage() {
                 {card}
                 <UsbCameras language={language} pc={pcCameras} />
                 <QuestCamera state={quest.state} language={language} />
+                <RobotCameras controller={robotCameras} language={language} />
               </div>
             ) : card;
           }
@@ -917,9 +922,10 @@ export default function SmartHomePage() {
         {showUsb && !monitoring && <>
           <UsbCameras language={language} pc={pcCameras} />
           <QuestCamera state={quest.state} language={language} />
+          <RobotCameras controller={robotCameras} language={language} />
         </>}
       </div>
-      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} wifiStates={wifiStates ?? []} wifiDenied={cameraFeed.denied} quest={quest.state} />}
+      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} wifiStates={wifiStates ?? []} wifiDenied={cameraFeed.denied} quest={quest.state} robots={robotCameras.states} />}
       </>}
       </section>
       </section>
