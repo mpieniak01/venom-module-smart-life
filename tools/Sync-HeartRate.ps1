@@ -122,7 +122,7 @@ if ($EnrollWifi) {
     $network | Set-Content -LiteralPath $homeFile -Encoding ASCII -NoNewline
     return
 }
-$data = [ordered]@{screen=$null; pilot=$null; phone=$null}
+$data = [ordered]@{screen=$null; pilot=$null; phone=$null; movement=$null}
 $lf = [char]10
 try {
     # Only send timezone and four system transitions. No app or content identifiers.
@@ -147,6 +147,13 @@ try {
     Assert-Phone
     $data.phone = $payload -join $lf
 } catch { $data.phone = $null }
+try {
+    if ($version -notmatch 'versionName=3\.60\.0i\s*$') { throw 'Unsupported Mi Fitness version' }
+    # The home report is the app's merged daily total, including distance.
+    $movement = @(Read-Phone ("cd $dir && " + 'grep -hoE ''^[0-9-]+ [0-9:.]+\|3\.60\.0i\|I\|fitness_[0-9_]+\|\[HomeDataRepository\] STEP - \(DailyStepReport\(time=[0-9]+, time = [0-9 :\-]+, tag=.home., steps=[0-9]+, distance=[0-9]+(, calories=[^[]*stepRecords=\[[^]]*\])?'' XiaomiFit.main.log* | sed -E ''s/, calories=[^[]*stepRecords=/, stepRecords=/'' | sort -u'))
+    Assert-Phone
+    if ($movement.Count) { $data.movement = $movement -join $lf }
+} catch { $data.movement = $null }
 Assert-Phone
 if ($transport -eq 'wifi' -and $target -match $addressPattern) {
     $mac = Get-NetNeighbor -InterfaceAlias 'Wi-Fi' -IPAddress ($target.Split(':')[0]) -ErrorAction SilentlyContinue |

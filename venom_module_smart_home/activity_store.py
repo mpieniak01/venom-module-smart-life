@@ -26,6 +26,7 @@ _UNITS = {
 }
 _DAY_TOTALS = {"steps", "sleep", "distance", "active_calories", "total_calories"}
 _MONTH_TOTALS = _DAY_TOTALS - {"sleep"}
+_MOVEMENT_METRICS = {"steps", "distance"}
 _SHORT_SAMPLE_METRICS = {f"{metric}_sample": metric for metric in sorted(_MONTH_TOTALS)}
 _PERIOD_DAYS = {"today": 1, "7d": 7, "30d": 30, "90d": 90}
 _SCHEMA_VERSION = 3
@@ -339,6 +340,9 @@ class _Bucket:
     count: int = 0
     coverage_days: int = 0
     partial: bool = False
+    daily_report: bool = False
+    device_report: bool = False
+    daily_revision: tuple[int, str] | None = None
 
     def add(
         self,
@@ -462,6 +466,55 @@ def _daily_sleep(rows, window):
                 )
 
 
+def _archive_report_time(revision: int | None) -> datetime | None:
+    if revision is None:
+        return None
+    # Xiaomi exports use epoch seconds; Health Connect uses microseconds.
+    try:
+        return datetime.fromtimestamp(revision, UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _device_daily_report(row: sqlite3.Row, window: _Window) -> bool:
+    if row["source"] != "archive" or not row["day"]:
+        return False
+    day = date.fromisoformat(row["day"])
+    report = _archive_report_time(row["source_updated"])
+    # The midnight label is the event date. A revision from inside a closed
+    # day may be an incomplete snapshot (e.g. an overnight export).
+    boundary = day if day == window.today else day + timedelta(days=1)
+    if json.loads(row["details"]).get("provenance") in {
+        "user_confirmed_device_reading", "mi_fitness_home_report"
+    }:
+        boundary = day
+    return report is not None and window.day_start(boundary) <= report <= window.now
+
+
+def _movement_priority(source: str, daily: bool, device: bool) -> int:
+    if device:
+        return 5
+    if daily:
+        return 4 if source == "health_connect" else 3
+    return {"health_connect": 2, "mi_fitness": 1, "android": 0}.get(source, -1)
+
+
+def _preferred_movement(groups: dict) -> dict:
+    selected = {}
+    for (metric, source), buckets in groups.items():
+        if metric not in _MOVEMENT_METRICS:
+            continue
+        for day, bucket in buckets.items():
+            priority = _movement_priority(source, bucket.daily_report, bucket.device_report)
+            key = metric, day
+            if key not in selected or priority > selected[key][0]:
+                selected[key] = priority, source, bucket
+    preferred = defaultdict(dict)
+    for (metric, day), (_, source, bucket) in selected.items():
+        preferred[metric, source][day] = bucket
+    return preferred
+
+
 def _buckets(
     rows: Iterable[sqlite3.Row], window: _Window, contributions: dict
 ) -> tuple[
@@ -518,6 +571,20 @@ def _buckets(
             health_origins[metric].add(origin)
         partial = details.get("partial", row["day"] is None)
         bucket = groups[metric, source].setdefault(key, _Bucket())
+        if not window.short and metric in _MOVEMENT_METRICS:
+            if row["day"]:
+                # A daily total supersedes intervals for the same source/day.
+                revision = (row["source_updated"] or 0, row["external_id"])
+                if bucket.daily_revision is not None and revision <= bucket.daily_revision:
+                    continue
+                bucket = groups[metric, source][key] = _Bucket(
+                    daily_report=True, daily_revision=revision,
+                    device_report=_device_daily_report(row, window),
+                )
+                if source == "archive" and not bucket.device_report and row["source_updated"]:
+                    partial = True
+            elif bucket.daily_report:
+                continue
         bucket.add(value, details.get("low"), details.get("high"), details.get("count", 1), partial)
         if not window.short:
             bucket.coverage_days = 1
@@ -537,7 +604,9 @@ def _mark_partial_days(groups: dict, today: date) -> None:
             by_metric[metric].update(buckets)
     for (metric, source), buckets in groups.items():
         for day, point in buckets.items():
-            if day == today or (source == "archive" and day in by_metric[metric]):
+            if day == today or (
+                source == "archive" and not point.device_report and day in by_metric[metric]
+            ):
                 point.partial = True
 
 
@@ -671,6 +740,64 @@ def _read_today_totals(
     }
 
 
+def _preferred_daily_movement(
+    connection: sqlite3.Connection, window: _Window, start: date, end: date
+):
+    rows = connection.execute(
+        """
+        SELECT * FROM activity_records
+        WHERE metric IN ('steps', 'distance') AND day BETWEEN ? AND ?
+            AND source IN ('archive', 'health_connect') AND value IS NOT NULL
+        ORDER BY source_updated, external_id
+        """,
+        (start.isoformat(), end.isoformat()),
+    )
+    selected = {}
+    for row in rows:
+        key = row["metric"], row["day"]
+        priority = _movement_priority(row["source"], True, _device_daily_report(row, window))
+        if key not in selected or priority >= selected[key][0]:
+            selected[key] = priority, row
+    return [row for _, row in selected.values()]
+
+
+def _movement_today_totals(connection: sqlite3.Connection, window: _Window) -> dict:
+    totals = {}
+    for row in _preferred_daily_movement(connection, window, window.today, window.today):
+        if row["source"] != "archive":
+            continue
+        stamp = _archive_report_time(row["source_updated"])
+        totals[row["metric"]] = {
+            "value": row["value"], "unit": _UNITS[row["metric"]],
+            "source": "archive", "at": _utc_iso(stamp) if stamp else None,
+        }
+    return totals
+
+
+def _movement_hourly_series(connection, groups, window, health_origins, synced_samples):
+    """Use a reconciled Mi Fitness hourly breakdown where the app exposes it."""
+    preferred = {key: buckets for key, buckets in groups.items() if key[0] in _MOVEMENT_METRICS}
+    replaced = False
+    for row in _preferred_daily_movement(connection, window, window.today, window.today):
+        details = json.loads(row["details"])
+        hours = details.get("hourly")
+        if hours is None or row["source"] != "archive":
+            continue
+        metric = row["metric"]
+        buckets = {}
+        for stamp, value in hours:
+            bucket = _Bucket()
+            bucket.add(value, partial=details.get("partial", True))
+            buckets[datetime.fromisoformat(stamp)] = bucket
+        preferred = {key: v for key, v in preferred.items() if key[0] != metric}
+        if buckets:
+            preferred[metric, "archive"] = buckets
+        replaced = True
+    if replaced:
+        return _render_series(preferred, window, health_origins, synced_samples)
+    return None
+
+
 def _revision_time(revision: int) -> str:
     return _utc_iso(datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=revision))
 
@@ -769,6 +896,31 @@ def activity_etag(path: Path, period: str, timezone: str, now: datetime) -> str 
 SYNC_WINDOW_FIELDS = {"backfill", "window_start", "window_end", "window_complete"}
 
 
+def _render_series(groups, window, health_origins, synced_samples):
+    series = []
+    for (metric, source), buckets in sorted(groups.items()):
+        points = _series_points(metric, buckets, window)
+        latest_point = next(point for point in reversed(points) if point["value"] is not None)
+        series.append(
+            {
+                "metric": metric,
+                "source": source,
+                **({"synced": True} if (metric, source) in synced_samples else {}),
+                **_reported_writer(source, health_origins.get(metric, set())),
+                "unit": _UNITS[metric],
+                "points": points,
+                **({
+                    "daily_values": {
+                        day.isoformat(): bucket.value(False)
+                        for day, bucket in buckets.items()
+                    },
+                } if metric == "heart_rate" and window.period == "all" else {}),
+                "latest": {key: latest_point[key] for key in ("at", "value", "partial")},
+            }
+        )
+    return series
+
+
 def activity_data(
     path: Path, period: str, timezone: str, now: datetime | None = None
 ) -> dict[str, Any]:
@@ -821,7 +973,10 @@ def activity_data(
         from .activity_insights import insights
 
         if summary := insights(connection, window.now, window.zone):
-            summary["steps"] = _read_today_totals(connection, window).get("steps", {}).get("value")
+            today = _read_today_totals(connection, window) | _movement_today_totals(
+                connection, window
+            )
+            summary["steps"] = today.get("steps", {}).get("value")
             data["insights"] = summary
         measured_metrics = (*_UNITS, *_SHORT_SAMPLE_METRICS, "workout")
         placeholders = ",".join("?" for _ in measured_metrics)
@@ -842,6 +997,7 @@ def activity_data(
         )
         if window.short:
             data["today_totals"] = _read_today_totals(connection, window)
+            data["movement_today_totals"] = _movement_today_totals(connection, window)
             sleep = [
                 bucket.total
                 for (metric, source), buckets in groups.items()
@@ -884,25 +1040,16 @@ def activity_data(
                 last_sync = max(last_sync or last_deletion, last_deletion)
         if last_sync is not None:
             data["last_synced_at"] = _revision_time(last_sync)
-        for (metric, source), buckets in sorted(groups.items()):
-            points = _series_points(metric, buckets, window)
-            latest_point = next(point for point in reversed(points) if point["value"] is not None)
-            data["series"].append(
-                {
-                    "metric": metric,
-                    "source": source,
-                    **({"synced": True} if (metric, source) in synced_samples else {}),
-                    **_reported_writer(source, health_origins.get(metric, set())),
-                    "unit": _UNITS[metric],
-                    "points": points,
-                    **({
-                        "daily_values": {
-                            day.isoformat(): bucket.value(False)
-                            for day, bucket in buckets.items()
-                        },
-                    } if metric == "heart_rate" and window.period == "all" else {}),
-                    "latest": {key: latest_point[key] for key in ("at", "value", "partial")},
-                }
+        data["series"] = _render_series(groups, window, health_origins, synced_samples)
+        if window.short:
+            hourly = _movement_hourly_series(
+                connection, groups, window, health_origins, synced_samples
+            )
+            if hourly is not None:
+                data["movement_series"] = hourly
+        else:
+            data["movement_series"] = _render_series(
+                _preferred_movement(groups), window, health_origins, synced_samples
             )
         data["sleep_sessions"] = [
             {

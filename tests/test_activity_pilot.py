@@ -63,3 +63,22 @@ def test_export(tmp_path):
     os.utime(f, (100, 100))
     assert import_inbox(p, tmp_path)["conflicts"] == 1
     assert registry(p)["archive"]["added"] == 0
+
+
+def test_newer_daily_movement_export_replaces_partial_report(tmp_path):
+    p = tmp_path / "activity.sqlite3"
+    f = tmp_path / "hlth_center_aggregated_fitness_data.csv"
+    header = "Sid,Key,Time,Value,UpdateTime,Tag\n"
+
+    def report(steps, revision):
+        f.write_text(
+            header + f'1,steps,1774742400,"{{""steps"":{steps}}}",{revision},daily_report\n'
+        )
+        os.utime(f, (100, 100))
+        return import_inbox(p, tmp_path)
+
+    assert report(100, 1774750000)["added"] == 1
+    assert report(500, 1774830000)["updated"] == 1
+    assert report(120, 1774760000)["conflicts"] == 1
+    with open_store(p) as db:
+        assert db.execute("SELECT value FROM activity_records").fetchall() == [(500,)]

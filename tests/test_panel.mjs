@@ -83,6 +83,21 @@ test("summarizes combined periods with one value per archive or live day", () =>
   assert.equal(selectActivityPeriodSeries([archive, live], "24h"), null);
 });
 
+test("combines disjoint daily reports before summarizing movement history", () => {
+  const archive = {
+    source: "archive", metric: "steps",
+    points: [{ day: "2026-12-01", value: 8836, coverage_days: 2 }],
+  };
+  const live = {
+    source: "health_connect", metric: "steps",
+    points: [{ day: "2026-12-01", value: 1000, coverage_days: 1 }],
+  };
+  const selected = selectActivityPeriodSeries([archive, live], "all", true);
+  assert.equal(selected.combined, true);
+  assert.deepEqual(summarizeActivity(selected.series, "all", "Europe/Warsaw"),
+    { sum: 9836, average: 9836 / 3, days: 3 });
+});
+
 test("heart rate averages sensor readings and avoids counting the same timestamp or day twice", () => {
   const reading = (at, value, day = null, coverage_days = 0) => ({ at, value, day, coverage_days });
   const series = (source, points) => ({ source, metric: "heart_rate", points });
@@ -1103,6 +1118,32 @@ test("shows today's Health Connect total above the hourly chart for both live fi
   fireEvent.change(filter, { target: { value: "archive" } });
   assert.equal(steps.queryByText(total), null);
   assert.equal(steps.queryByText("Próbka Androida"), null);
+});
+
+test("prefers today's verified Mi Fitness report in the combined view", async (t) => {
+  t.after(cleanup);
+  mockWithoutWeather(t, async path => {
+    if (path.endsWith("/devices")) return Response.json([]);
+    if (path.endsWith("/activity/capabilities")) return Response.json({ enabled: true });
+    const period = new URL(path, "http://localhost").searchParams.get("period");
+    const payload = await activityResponse(period, 547).json();
+    if (period === "24h") {
+      payload.today_totals = { steps: { value: 11975, unit: "steps", at: null } };
+      payload.movement_today_totals = {
+        steps: { value: 3748, unit: "steps", at: "2026-12-29T18:55:00Z", source: "archive" },
+      };
+    }
+    return Response.json(payload);
+  });
+
+  render(createElement(SmartHomePage));
+  fireEvent.click(await screen.findByRole("tab", { name: "Aktywność użytkownika" }));
+  fireEvent.change(await screen.findByRole("combobox", { name: "Zakres aktywności" }), { target: { value: "24h" } });
+  const steps = within(await screen.findByRole("region", { name: "Kroki" }));
+  assert.ok(await steps.findByText(new Intl.NumberFormat("pl").format(3748)));
+  assert.ok(steps.getByText(/^Dzisiaj · raport Mi Fitness/));
+  fireEvent.change(screen.getByRole("combobox", { name: "Źródło aktywności" }), { target: { value: "live" } });
+  assert.ok(steps.getByText(/11\s975/));
 });
 
 test("refreshes visible activity when the browser returns to the panel", async (t) => {

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from statistics import mean
 from zoneinfo import ZoneInfo
 
-from .activity_store import open_store
+from .activity_store import _make_window, _preferred_daily_movement, open_store
 
 _EVENT = re.compile(
     r'time="([0-9 :-]{19})" type=(SCREEN_INTERACTIVE|SCREEN_NON_INTERACTIVE|'
@@ -87,15 +87,15 @@ def _screen(db, start, end, sleep):
     return result
 
 
-def _habits(db, today):
+def _habits(db, now, zone):
     days = [[], []]
-    for day, value in db.execute(
-        "SELECT day, MAX(value) FROM activity_records INDEXED BY activity_records_day "
-        "WHERE day IS NOT NULL AND day >= ? AND day < ? AND source='health_connect' "
-        "AND metric='steps' AND value IS NOT NULL GROUP BY day",
-        ((today - timedelta(days=28)).isoformat(), today.isoformat()),
+    window = _make_window("30d", zone.key, now)
+    today = window.today
+    for row in _preferred_daily_movement(
+        db, window, today - timedelta(days=28), today - timedelta(days=1)
     ):
-        days[datetime.fromisoformat(day).weekday() >= 5].append(value)
+        if row["metric"] == "steps":
+            days[datetime.fromisoformat(row["day"]).weekday() >= 5].append(row["value"])
     return {
         "weekday": _average(days[0]),
         "weekend": _average(days[1]),
@@ -177,7 +177,7 @@ def insights(db, now, zone):
         "screen": _screen(db, start, now, sleep),
         "recovery": recovery,
         "gaps": _gaps(intervals, sleep),
-        "habits": _habits(db, now.astimezone(zone).date()),
+        "habits": _habits(db, now, zone),
         "wakeSpread": spread(1),
         "bedSpread": spread(0),
         "nights": len(nights),

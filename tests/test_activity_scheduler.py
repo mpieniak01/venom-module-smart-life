@@ -151,3 +151,14 @@ def test_pause_during_read(database, monkeypatch):
     asyncio.run(sync.sync_once(database))
     ingest.assert_not_called()
     assert not database.with_name("heart-rate-status.json").exists()
+
+
+def test_movement_report_independent_of_sample_import(database, monkeypatch):
+    ingest = Mock(return_value=2)
+    monkeypatch.setattr(sync, "import_movement_reports", ingest)
+    monkeypatch.setattr(sync, "import_phone", Mock(return_value={"added": 0}))
+    data = dict(phone="x", screen=None, pilot=None, movement="reports")
+    assert sync.apply_snapshot(database, data)["movement_reports"] == 2
+    ingest.assert_called_once_with(database, "reports")
+    ingest.side_effect = ValueError
+    assert sync.apply_snapshot(database, data)["movement_reports"] == "error"

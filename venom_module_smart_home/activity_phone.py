@@ -249,6 +249,86 @@ def _comparison(db, report, refs, now):
                 report[metric]["overlap"] += 1
 
 
+_HOME_REPORT = re.compile(
+    r"(?P<observed>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})"
+    r"\|3\.60\.0i\|I\|fitness_\d+_\d+\|\[HomeDataRepository\] STEP - \("
+    r"DailyStepReport\(time=(?P<epoch>\d{10}), time = (?P<day>\d{4}-\d{2}-\d{2}) 00:00:00, "
+    r"tag='home', steps=(?P<steps>\d{1,6}), distance=(?P<distance>\d{1,6})"
+    r"(?:, stepRecords=\[(?P<hours>[^]]*)\])?"
+)
+
+
+_HOME_HOUR = re.compile(
+    r"StepRecord\{time = (?P<time>\d{4}-\d{2}-\d{2} \d{2}:00:00), "
+    r"steps = (?P<steps>\d{1,6}), distance = (?P<distance>\d{1,6}), calories = \d+\}"
+)
+
+
+def _report_hours(text, start, observed, values):
+    if text is None:
+        return None
+    matches = list(_HOME_HOUR.finditer(text))
+    if ", ".join(m[0] for m in matches) != text:
+        return None
+    hours = {}
+    for match in matches:
+        stamp = datetime.fromisoformat(match["time"]).replace(tzinfo=start.tzinfo)
+        if stamp.date() != start.date() or stamp > observed or stamp in hours:
+            return None
+        hours[stamp] = (int(match["steps"]), int(match["distance"]))
+    if tuple(sum(v[i] for v in hours.values()) for i in range(2)) != values:
+        return None
+    return tuple(
+        [[stamp.astimezone(UTC).isoformat(), v[i]] for stamp, v in sorted(hours.items())]
+        for i in range(2)
+    )
+
+
+def import_movement_reports(path: Path, text: str, *, now=None):
+    """Store the latest Mi Fitness home report per event day, never sum revisions."""
+    if not path.is_file() or not text.strip() or len(text) > 1_000_000:
+        raise ValueError("Invalid movement reports")
+    now = now or datetime.now(UTC)
+    zone = ZoneInfo(activity_timezone_name())
+    latest = {}
+    for line in text.splitlines():
+        match = _HOME_REPORT.fullmatch(line)
+        if not match:
+            raise ValueError("Unexpected movement report")
+        observed = datetime.fromisoformat(match["observed"]).replace(tzinfo=zone)
+        start = datetime.fromisoformat(match["day"]).replace(tzinfo=zone)
+        if int(start.timestamp()) != int(match["epoch"]) or not start <= observed <= now:
+            raise ValueError("Invalid movement report date")
+        values = (int(match["steps"]), int(match["distance"]))
+        if max(values) > 100_000:
+            raise ValueError("Invalid movement report value")
+        hours = _report_hours(match["hours"], start, observed, values)
+        previous = latest.get(start)
+        if previous is None or observed > previous[0]:
+            latest[start] = observed, values, hours
+        elif observed == previous[0] and values != previous[1]:
+            raise ValueError("Conflicting movement report")
+    records = []
+    with open_store(path) as db:
+        for start, (observed, values, hours) in latest.items():
+            day = start.date().isoformat()
+            details = {
+                "source_updated": int(observed.timestamp()),
+                "sequence": observed.microsecond // 1000,
+                "provenance": "mi_fitness_home_report",
+                "partial": observed.date() == start.date(),
+            }
+            for index, (metric, value) in enumerate(
+                zip(("steps", "distance"), values, strict=True)
+            ):
+                key = f"daily:{metric}:{day}"
+                metric_details = details | ({"hourly": hours[index]} if hours else {})
+                records.append(
+                    ActivityRecord(metric, "archive", key, start, None, value, day, metric_details)
+                )
+        return upsert_records(db, records)
+
+
 def import_phone(path: Path, text: str, *, dry_run=False, transport="wifi"):
     if not path.is_file() or transport not in ("wifi", "usb"):
         raise ValueError("Invalid phone import target")

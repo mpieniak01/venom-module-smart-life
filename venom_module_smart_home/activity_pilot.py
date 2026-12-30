@@ -179,7 +179,7 @@ def import_pilot(path: Path, body: bytes, *, dry_run=False):
 
 
 def import_inbox(path, folder):
-    """Import a complete, unpacked export once. No overwrites of old identifiers."""
+    """Import an unpacked export; accept newer revisions of daily movement reports."""
     if not folder.is_dir() or not any(folder.glob("*hlth_center*.csv")):
         return
     files = _archive_inputs(folder)
@@ -220,7 +220,7 @@ def import_inbox(path, folder):
             ).fetchone()
         ):
             return
-        added = conflicts = 0
+        added = conflicts = updated = 0
         for r in _archive_records(folder, stats):
             existing = db.execute(
                 "SELECT start_at,end_at,value,day,details FROM activity_records "
@@ -229,7 +229,15 @@ def import_inbox(path, folder):
             ).fetchone()
             if existing:
                 if existing != _record_tuple(r)[3:8]:
-                    conflicts += 1
+                    revision = r.details.get("source_updated")
+                    previous = json.loads(existing[4]).get("source_updated")
+                    if (
+                        r.metric in {"steps", "distance"} and r.day
+                        and revision is not None and (previous is None or revision > previous)
+                    ):
+                        updated += upsert_records(db, [r])
+                    else:
+                        conflicts += 1
                 continue
             if r.day is None:
                 _, _, _, start, end, *_ = _record_tuple(r)
@@ -245,6 +253,7 @@ def import_inbox(path, folder):
             samples=stats.normalized_records,
             added=added,
             conflicts=conflicts,
+            updated=updated,
             errors=stats.invalid_rows,
             skipped=stats.skipped_rows,
             stamp=stamp,

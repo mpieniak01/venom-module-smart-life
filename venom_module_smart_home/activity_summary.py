@@ -22,7 +22,12 @@ def summarize_activity(payload: dict) -> str:
     # Use one source per metric and day. In particular a Health Connect total
     # can already include the samples from the watch and the phone.
     readings: dict[str, dict[str, tuple[int, dict]]] = {}
-    for series in payload["series"]:
+    series_list = payload["series"]
+    if "movement_series" in payload:
+        series_list = [
+            item for item in series_list if item["metric"] not in {"steps", "distance"}
+        ] + payload["movement_series"]
+    for series in series_list:
         priority = _SOURCE_PRIORITY.get(series["source"], -1)
         days = readings.setdefault(series["metric"], {})
         for point in series["points"]:
