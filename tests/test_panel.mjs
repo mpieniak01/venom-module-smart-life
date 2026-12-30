@@ -2082,7 +2082,16 @@ test("confirming a second TV does not release the first TV power switch", async 
 
 
 test("managed Xiaomi retains confirmed state after an unconfirmed or refused power command", async t => {
-  t.after(cleanup);
+  const originalSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    value: class { close() {} },
+  });
+  t.after(() => {
+    cleanup();
+    if (originalSocket) Object.defineProperty(globalThis, "WebSocket", originalSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
   const camera = { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
     device_type: "camera", camera_live: true };
   const status = { entity_id: camera.entity_id, available: true, enabled: true, streaming: true,
