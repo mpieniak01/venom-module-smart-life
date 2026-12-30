@@ -23,6 +23,8 @@ These screenshots show a local Venom instance on 16 December 2026. Activity char
 
 **Vision and camera movement.** In the Xiaomi live preview in Smart Life or Pilot, select **Vision** to see objects detected in current frames. USB previews on a PC also support Vision. Enable the Vision module in Venom to use detection.
 
+Smart Life shows the confirmed availability, enabled state and live image independently. Active Xiaomi previews are shared with Vision and can be opened in both panels. USB and Quest use the provider previews exposed by Vision when that module is available. To share a Quest image here, explicitly select operator sharing in the headset app. Private sharing codes remain in the authorized Vision view. Closing a panel disconnects its viewer without stopping a shared preview.
+
 Only the Xiaomi preview supports automatic movement. Disable patrol and onboard human tracking, then select an object ID with a score of at least 60%. The camera keeps following that target while the preview is visible. Two successive positions outside the central area must agree on the correction direction. A weak score pauses movement. The panel shows the camera state and the number of steps used.
 
 After each step the controller ignores position changes for 0.6 seconds as the camera settles. It sends at most one step every 1.2 seconds and up to 20 steps per selection. **STOP**, manual controls, loss of the target or video, and leaving the preview all cancel tracking. A step already sent may finish. If two similar objects overlap, Vision may lose their identity. Select a target again to resume.

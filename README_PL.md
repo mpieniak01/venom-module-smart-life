@@ -21,6 +21,8 @@ Zrzuty pochodzą z lokalnej instalacji Venoma z 16 grudnia 2026 r. Wykresy aktyw
 
 **Vision i obrót kamery.** W podglądzie Xiaomi w Smart Life lub Pilocie naciśnij **Vision**, żeby zobaczyć obiekty rozpoznane na bieżących klatkach. Na PC podgląd kamery USB również obsługuje Vision. Rozpoznawanie wymaga włączonego modułu Vision w Venomie.
 
+Smart Life pokazuje oddzielnie potwierdzoną dostępność, stan włączenia i aktualny obraz. Aktywne podglądy Xiaomi są współdzielone z Vision i dostępne w obu panelach. USB i Quest korzystają z podglądów dostawców udostępnianych przez moduł Vision. Obraz z Questa pojawia się tutaj po jawnym udostępnieniu go operatorowi w aplikacji na goglach. Prywatne kody udostępnienia pozostają w autoryzowanym widoku Vision. Zamknięcie panelu odłącza odbiorcę bez zatrzymywania wspólnego podglądu.
+
 Śledzenie działa w podglądzie Xiaomi. Najpierw wyłącz patrol i śledzenie człowieka w kamerze. Pod obrazem wybierz numer obiektu z wynikiem od 60%. Kamera podąża za wybranym celem, dopóki podgląd jest widoczny. Do korekty potrzebne są dwie kolejne pozycje poza strefą centralną wskazujące ten sam kierunek. Słaby wynik rozpoznania wstrzymuje obrót. Panel pokazuje stan śledzenia i licznik kroków.
 
 Po każdym kroku sterownik przez 0,6 s czeka na stabilizację obrazu. Kolejne kroki wysyła najwyżej raz na 1,2 s i do 20 razy na wybór. Przycisk **STOP**, ręczne sterowanie, utrata celu lub obrazu i opuszczenie podglądu przerywają śledzenie. Trwający krok może się dokończyć. Po nałożeniu się dwóch podobnych obiektów Vision może utracić ich identyfikatory. Aby wznowić śledzenie, ponownie wybierz cel.

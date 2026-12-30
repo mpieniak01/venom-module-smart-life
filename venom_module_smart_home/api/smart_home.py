@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 import os
 import re
 import sqlite3
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,10 +16,22 @@ from typing import Annotated, Literal
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketException,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.background import BackgroundTask
+from starlette.requests import HTTPConnection
+from venom_core.api import transport_access
 from venom_core.api.transport_access import is_localhost_request, require_operator_request
 from venom_core.core.module_data_policy import (
     ensure_module_mutation_allowed,
@@ -49,7 +62,7 @@ from .camera_control import (
     read_camera_controls,
 )
 from .camera_follow import FollowSample, FollowStop
-from .camera_live import CameraLive, CameraMovement
+from .camera_live import PREVIEW_FRESH_SECONDS, CameraLive, CameraMovement
 from .ha_socket import HomeAssistantSocketError, daily_energy, state_changes
 from .ha_startup import (
     NativeHomeAssistantConfig,
@@ -433,11 +446,16 @@ class HistorySeries(BaseModel):
     chart: bool | None = None
 
 
-def smart_home_request(request: Request) -> None:
+def smart_home_request(request: HTTPConnection) -> None:
+    if request.scope["type"] == "websocket":
+        allows = getattr(transport_access, "allows_operator_conversation", None)
+        if allows is None or not allows(request):
+            raise WebSocketException(code=1008)
+        return
     if is_localhost_request(request) and request.url.hostname not in LOCAL_HOSTS:
         raise HTTPException(403, detail="local_access_required")
     require_operator_request(request)
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+    if request.scope.get("method") in {"POST", "PUT", "PATCH", "DELETE"}:
         if not is_same_origin_request(request):
             raise HTTPException(403, detail="same_origin_required")
         require_device_control()
@@ -886,10 +904,15 @@ def observed_power_state(device: DeviceState) -> str | None:
 
 
 @router.post("/devices/{entity_id}/power")
-async def set_power(entity_id: str, request: PowerRequest) -> PowerResult:
+async def set_power(entity_id: str, request: PowerRequest, connection: Request) -> PowerResult:
     config, token = load_config()
     device = configured_device(config, entity_id)
-    return await apply_power(device, token, request.state)
+    monitor = configured_camera_monitor(entity_id, connection)
+    revision = monitor.power_revision if monitor else None
+    result = await apply_power(device, token, request.state)
+    if monitor and result.confirmed:
+        await monitor.observe_power(request.state, revision)
+    return result
 
 
 async def apply_power(
@@ -1521,9 +1544,13 @@ async def camera_analysis_frame(
     )
 
 
-def configured_live_camera(entity_id: str, request: Request) -> CameraLive | None:
+def configured_camera_monitor(entity_id: str, request: Request) -> CameraMonitor | None:
     monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
-    monitor = monitors.get(entity_id)
+    return monitors.get(entity_id)
+
+
+def configured_live_camera(entity_id: str, request: Request) -> CameraLive | None:
+    monitor = configured_camera_monitor(entity_id, request)
     return monitor.live if monitor else None
 
 
@@ -1541,16 +1568,125 @@ async def powered_camera_live(
     return live
 
 
+class CameraPreviewState(BaseModel):
+    entity_id: str
+    active: bool
+    available: bool | None
+    enabled: bool | None
+    streaming: bool
+    frame_age_seconds: float | None
+    managed: bool
+    reason: str
+
+
+def preview_states(monitors: dict[str, CameraMonitor]) -> list[CameraPreviewState]:
+    result = []
+    for entity_id, monitor in monitors.items():
+        if monitor.live is None:
+            continue
+        power = monitor.power_state
+        age = monitor.live.preview_frame_age if power == "on" else None
+        streaming = age is not None and age < PREVIEW_FRESH_SECONDS
+        active = power == "on" and monitor.live.preview_active
+        available = True if streaming or power in {"on", "off"} else None
+        if power == "unavailable" and not streaming:
+            available = False
+        reason = (
+            "live" if streaming else "powered_off" if power == "off" else
+            "unavailable" if available is False else "frame_expired" if age is not None else
+            "starting" if power == "on" else "unknown"
+        )
+        result.append(CameraPreviewState(
+            entity_id=entity_id,
+            active=active,
+            available=available,
+            enabled=power == "on" if power in {"on", "off"} else None,
+            streaming=streaming,
+            frame_age_seconds=age,
+            managed=monitor.auto_preview, reason=reason,
+        ))
+    return result
+
+
 @router.get("/camera-previews")
-async def camera_previews(request: Request, response: Response) -> list[dict[str, str | bool]]:
+async def camera_previews(request: Request, response: Response) -> list[CameraPreviewState]:
     """Read shared in-process previews without contacting Home Assistant or devices."""
     response.headers["Cache-Control"] = "private, no-store"
     monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
-    return [
-        {"entity_id": entity_id, "active": monitor.live.preview_active}
-        for entity_id, monitor in monitors.items()
-        if monitor.live is not None
-    ]
+    return preview_states(monitors)
+
+
+async def camera_preview_snapshots(
+    monitors: dict[str, CameraMonitor],
+) -> AsyncIterator[list[dict] | None]:
+    previous = None
+    clock = asyncio.get_running_loop().time
+    heartbeat = clock() + 15
+    while True:
+        events = [monitor.preview_status_event for monitor in monitors.values()
+                  if monitor.live is not None]
+        states = preview_states(monitors)
+        signature = [state.model_dump(exclude={"frame_age_seconds"}) for state in states]
+        if signature != previous:
+            previous = signature
+            heartbeat = clock() + 15
+            yield [state.model_dump() for state in states]
+        if clock() >= heartbeat:
+            heartbeat = clock() + 15
+            yield None
+        # Detect stale frames even if the camera process stays alive.
+        freshness = min((PREVIEW_FRESH_SECONDS - state.frame_age_seconds for state in states
+                         if state.streaming and state.frame_age_seconds is not None), default=15.0)
+        delay = max(0.01, min(freshness, heartbeat - clock()))
+        tasks = [asyncio.create_task(event.wait()) for event in events]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            else:
+                await asyncio.sleep(delay)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def camera_preview_events(monitors: dict[str, CameraMonitor]) -> AsyncIterator[str]:
+    async with aclosing(camera_preview_snapshots(monitors)) as states:
+        async for state in states:
+            yield ": keepalive\n\n" if state is None else "data: " + json.dumps(state) + "\n\n"
+
+
+@router.websocket("/camera-previews/ws")
+async def camera_preview_socket(websocket: WebSocket) -> None:
+    monitors = getattr(websocket.app.state, "smart_life_camera_monitors", {})
+    await websocket.accept()
+
+    async def send() -> None:
+        async with aclosing(camera_preview_snapshots(monitors)) as snapshots:
+            async for snapshot in snapshots:
+                if snapshot is not None:
+                    await websocket.send_json(snapshot)
+
+    async def receive() -> None:
+        async for _ in websocket.iter_text():
+            pass
+
+    tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@router.get("/camera-previews/events")
+async def camera_preview_updates(request: Request) -> StreamingResponse:
+    monitors = getattr(request.app.state, "smart_life_camera_monitors", {})
+    return StreamingResponse(
+        camera_preview_events(monitors), media_type="text/event-stream",
+        headers={"Cache-Control": "private, no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/devices/{entity_id}/camera-analysis/live")
@@ -1558,17 +1694,16 @@ async def camera_live_view(
     entity_id: EntityId, request: Request, existing_only: bool = False,
 ) -> StreamingResponse:
     if existing_only:
-        live = configured_live_camera(entity_id, request)
+        monitor = configured_camera_monitor(entity_id, request)
+        live = monitor.live if monitor else None
         if live is None or not live.preview_active:
             raise HTTPException(409, detail="camera_preview_inactive")
-        # Check power once when subscribing; never start another camera session.
-        try:
-            live = await powered_camera_live(entity_id, request, True)
-        except HTTPException as exc:
-            if exc.status_code != 502 or exc.detail != "home_assistant_unreachable":
-                raise
-            if not live.preview_active:
-                raise HTTPException(409, detail="camera_preview_inactive") from exc
+        # Existing viewers use only the monitor's confirmed cached power state.
+        if monitor.power_state != "on":
+            raise HTTPException(409, detail="camera_control_unavailable")
+        age = live.preview_frame_age
+        if age is None or age >= PREVIEW_FRESH_SECONDS:
+            raise HTTPException(409, detail="camera_preview_inactive")
         stream = live.stream(existing_only=True)
     else:
         # Explicit preview requests may try the configured local stream when HA

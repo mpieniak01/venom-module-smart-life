@@ -132,7 +132,7 @@ test("keeps full metres in period summaries and kilometres in short readings", (
 });
 
 function mockWithoutWeather(t, handler) {
-  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation"
+  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/loona/v1/reservation" || path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status"
     ? Promise.resolve(new Response(null, { status: 404 }))
     : path.endsWith("/weather/capabilities") || path.endsWith("/smart-tv/capabilities")
     ? Promise.resolve(Response.json({ enabled: false }))
@@ -1451,6 +1451,7 @@ test("opens Weather as a third tab, keeps current data and switches the historic
   let homeReads = 0;
   t.mock.method(globalThis, "fetch", async (path, options) => {
     const url = new URL(path, "http://localhost");
+    if (path === "/api/vision/v1/usb-rgb-ir/devices" || path === "/api/vision/v1/quest/status") return new Response(null, { status: 404 });
     if (path.endsWith("/devices")) {
       homeReads += 1;
       return Response.json({ detail: "home_assistant_unreachable" }, { status: 502 });
@@ -1675,12 +1676,12 @@ test("keeps the Monitoring tile compact and preserves mobile camera details", as
   const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
   assert.equal(tile.getAllByRole("switch").length, 1);
   assert.equal(tile.getByRole("switch", { name: "Monitoring · Praca kamery" }).getAttribute("aria-checked"), "true");
-  assert.ok(tile.getByRole("button", { name: "Podgląd na żywo" }));
+  assert.ok(tile.getByRole("button", { name: "Zatrzymaj podgląd" }));
   assert.equal(tile.queryByRole("img"), null);
   fireEvent.click(tile.getByRole("button", { name: "Monitoring · Szczegóły urządzenia" }));
   const dialog = within(await screen.findByRole("dialog"));
   assert.equal(dialog.queryByRole("switch", { name: "Monitoring · Praca kamery" }), null);
-  assert.ok(await dialog.findByRole("img", { name: "Klatka przekazana do analizy" }));
+  assert.ok(await dialog.findByRole("img", { name: "Podgląd na żywo" }));
 });
 
 test("shows live preview and arrows in the Monitoring tile and in enlarged details", async (t) => {
@@ -1725,7 +1726,7 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
   const preview = within(panel);
   const power = preview.getByRole("switch", { name: "Monitoring · Praca kamery" });
   const liveImage = { name: "Podgląd na żywo" };
-  const toggle = preview.getByRole("button", liveImage);
+  const toggle = preview.getByRole("button", { name: "Zatrzymaj podgląd" });
   assert.equal(power.getAttribute("aria-checked"), "true");
   assert.equal(preview.queryByRole("img", liveImage), null);
 
@@ -1741,7 +1742,7 @@ test("shows live preview and arrows in the Monitoring tile and in enlarged detai
     return preview.findByRole("img", liveImage);
   }
 
-  fireEvent.click(toggle);
+  await waitFor(() => assert.ok(panel.querySelector('img[src$="/live"]')));
   fireEvent.error(panel.querySelector('img[src$="/live"]'));
   assert.ok(preview.getByText(/Brak obrazu z kamery/));
   assert.equal(power.getAttribute("aria-checked"), "true");
@@ -2077,4 +2078,42 @@ test("confirming a second TV does not release the first TV power switch", async 
   assert.equal(first.disabled, true);
   assert.equal(second.disabled, false);
   assert.ok(screen.getByText("Oczekiwanie na potwierdzenie zmiany stanu."));
+});
+
+
+test("managed Xiaomi retains confirmed state after an unconfirmed or refused power command", async t => {
+  t.after(cleanup);
+  const camera = { entity_id: "switch.camera", name: "Monitoring", state: "on", power_control: true,
+    device_type: "camera", camera_live: true };
+  const status = { entity_id: camera.entity_id, available: true, enabled: true, streaming: true,
+    active: true, managed: true, frame_age_seconds: 0.1 };
+  let response = "unconfirmed";
+  mockFetch(t, async (path, request) => {
+    if (path.endsWith("/devices")) return Response.json([camera]);
+    if (path.endsWith("/camera-previews")) return Response.json([status]);
+    if (path.endsWith("/power")) {
+      assert.deepEqual(JSON.parse(request.body), { state: "off" });
+      if (response === "refused") return new Response(null, { status: 403 });
+      if (response === "timeout") throw new Error("timeout");
+      if (response === "confirmed") { status.enabled = false; status.streaming = false; }
+      return Response.json({ device: { ...camera, state: "off" }, confirmed: response === "confirmed" });
+    }
+    return Response.json([]);
+  });
+  render(createElement(SmartHomePage));
+  const tile = within(await screen.findByRole("article", { name: "Monitoring" }));
+  const toggle = tile.getByRole("switch", { name: "Monitoring · Praca kamery" });
+  await waitFor(() => assert.match(toggle.getAttribute("aria-checked"), /true/));
+  await waitFor(() => assert.match(document.querySelector('article[aria-label="Monitoring"] img')?.src ?? "", /existing_only=true/));
+  for (const outcome of ["unconfirmed", "refused", "timeout"]) {
+    response = outcome;
+    await act(async () => fireEvent.click(toggle));
+    await screen.findByText(/Nie udało się potwierdzić polecenia/);
+    assert.equal(toggle.getAttribute("aria-checked"), "true");
+    assert.equal(toggle.disabled, false);
+  }
+  response = "confirmed";
+  await act(async () => fireEvent.click(toggle));
+  await waitFor(() => assert.equal(toggle.getAttribute("aria-checked"), "false"));
+  assert.equal(document.querySelector('article[aria-label="Monitoring"] img'), null);
 });

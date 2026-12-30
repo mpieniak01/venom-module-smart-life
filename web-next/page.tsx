@@ -12,7 +12,9 @@ import { Automations, automationCopy } from "./automations";
 import { readConnectionIssue, type ConnectionIssue } from "./connection";
 
 import { SmartHomeCameraTile } from "./camera-details";
+import { parseWifiCameraStates, useCameraFeed } from "./camera-source";
 import { CameraInventory, cameraInventoryTitle, isCameraDevice } from "./camera-inventory";
+import { QuestCamera, useQuestCamera } from "./quest-camera";
 import { UsbCameras, usePcCameras } from "./usb-camera";
 import { LightDetails, PurifierDetails, VacuumActions, VacuumMode } from "./device-details";
 import { HomeMapButton, supportsVacuumMap } from "./vacuum-map";
@@ -371,6 +373,7 @@ export default function SmartHomePage() {
     }
     const reportInCard = command.endpoint === "television"
       && (command.data.action === "app" || command.data.action === "youtube_link");
+    const cameraPower = command.endpoint === "power" && isCameraDevice(device);
     const mute = command.endpoint === "television" && command.data.action === "mute";
     if (feedback) setFeedback(undefined);
     try {
@@ -382,7 +385,7 @@ export default function SmartHomePage() {
       });
       if (!result.ok) {
         const connectionIssue = await readConnectionIssue(result);
-        if (connectionIssue) setIssue(connectionIssue);
+        if (connectionIssue && !cameraPower) setIssue(connectionIssue);
         else if (!reportInCard) setFeedback("action");
         return false;
       }
@@ -391,6 +394,11 @@ export default function SmartHomePage() {
       if (keyPress) {
         return action.confirmed || action.accepted;
       }
+      if (cameraPower && !action.confirmed) {
+        setFeedback("action");
+        return false;
+      }
+      if (cameraPower) void cameraFeed.refresh();
       setDevices(items => items?.map(item => {
         if (item.entity_id === device.entity_id) return action.device;
         if (!item.light?.member_brightness || !(device.entity_id in item.light.member_brightness)) return item;
@@ -412,7 +420,8 @@ export default function SmartHomePage() {
       }
       return action.confirmed || action.accepted;
     } catch {
-      setIssue("venom");
+      if (cameraPower) setFeedback("action");
+      else setIssue("venom");
       return false;
     } finally {
       if (!keyPress) {
@@ -439,6 +448,14 @@ export default function SmartHomePage() {
       return;
     }
     if (tab === "history") setHistoryRevision(revision => revision + 1);
+    if (showCameraTiles) {
+      void cameraFeed.refresh();
+      if (showUsb) {
+        void pcCameras.managed.refresh(true);
+        void pcCameras.refresh();
+        void quest.refresh();
+      }
+    }
     void refresh(true);
   }
 
@@ -449,6 +466,8 @@ export default function SmartHomePage() {
   const showCameraTiles = area === "home" && tab === "devices";
   const showUsb = !embedded && showCameraTiles;
   const pcCameras = usePcCameras(showUsb);
+  const quest = useQuestCamera(showUsb);
+  const cameraFeed = useCameraFeed(showCameraTiles && allDevices.some(device => device.camera_live), api + "/camera-previews", api + "/camera-previews/ws", parseWifiCameraStates);
   const monitoring = visibleDevices.find(device => isCameraDevice(device) && device.camera_live)
     ?? visibleDevices.find(isCameraDevice);
   const primaryTv = visibleDevices.length > 2 ? visibleDevices.find(device => device.television) : undefined;
@@ -752,17 +771,24 @@ export default function SmartHomePage() {
           };
           if (camera) {
             if (!showCameraTiles) return null;
+            const source = cameraFeed.state?.find(item => item.entity_id === device.entity_id);
+            const cameraState = cameraFeed.denied ? "unknown" : source?.managed ? source.enabled === true ? "on" : source.enabled === false ? "off" : "unknown" : device.state;
+            const cameraDevice = { ...device, state: cameraState };
+            const cameraOn = cameraState === "on" && !cameraFeed.denied;
+            const canSwitch = source?.managed ? (source.available === true && source.enabled !== null) : powerAvailable;
             const card = <SmartHomeCameraTile key={device.entity_id}
-              name={device.name} status={issue ? details.unavailable : state} entityId={device.entity_id}
-              language={language} available={active && Boolean(device.camera_live)} detailsOpen={deviceInfoProps.open}
+              name={device.name} status={copy.states[cameraState as keyof typeof copy.states] ?? cameraState} entityId={device.entity_id}
+              language={language} available={cameraOn && Boolean(device.camera_live)} detailsOpen={deviceInfoProps.open}
+              source={source} waiting={cameraFeed.state === undefined}
               openExpanded={() => setDetailView({ id: device.entity_id, enlarged: true })}
-              power={showPower && <Switch checked={!issue && powerOn} aria-label={powerLabel}
-                disabled={powerDisabled} onCheckedChange={setPower} />}
-              details={control => <DeviceInfo {...deviceInfoProps} previewControl={control} mobile icon={null} />} />;
+              power={showPower && <Switch checked={cameraOn} aria-label={powerLabel}
+                disabled={controlDisabled || cameraFeed.denied || !canSwitch} onCheckedChange={setPower} />}
+              details={control => <DeviceInfo {...deviceInfoProps} device={cameraDevice} previewControl={control} mobile icon={null} />} />;
             return showUsb && device === monitoring ? (
               <div key={device.entity_id} className="grid min-w-0 content-start gap-2 sm:gap-4">
                 {card}
                 <UsbCameras language={language} pc={pcCameras} />
+                <QuestCamera state={quest.state} language={language} />
               </div>
             ) : card;
           }
@@ -886,9 +912,12 @@ export default function SmartHomePage() {
             </article>
           );
         })}
-        {showUsb && !monitoring && <UsbCameras language={language} pc={pcCameras} />}
+        {showUsb && !monitoring && <>
+          <UsbCameras language={language} pc={pcCameras} />
+          <QuestCamera state={quest.state} language={language} />
+        </>}
       </div>
-      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} />}
+      {showUsb && <CameraInventory language={language} devices={allDevices} pc={pcCameras} states={copy.states} offline={Boolean(issue)} wifiStates={cameraFeed.state ?? []} quest={quest.state} />}
       </>}
       </section>
       </section>

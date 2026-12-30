@@ -4,6 +4,7 @@ import asyncio
 import sys
 from contextlib import aclosing
 from pathlib import Path
+from types import SimpleNamespace
 
 from venom_module_smart_home.api import camera_live
 from venom_module_smart_home.api.camera_live import CameraLive
@@ -253,6 +254,7 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
 
     class Live:
         preview_active = True
+        preview_frame_age = 0.1
 
         async def stream(self, *, existing_only=False):
             try:
@@ -267,7 +269,10 @@ def test_live_response_requires_a_first_frame_and_releases_viewer(monkeypatch):
         return Live()
 
     monkeypatch.setattr(smart_home, "powered_camera_live", powered)
-    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: Live())
+    monkeypatch.setattr(
+        smart_home, "configured_camera_monitor",
+        lambda *_: SimpleNamespace(live=Live(), power_state="on"),
+    )
 
     async def exercise():
         with pytest.raises(HTTPException) as error:
@@ -310,7 +315,8 @@ def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
     async def read(_client, _entity):
         return power, {}
 
-    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: live)
+    monitor = SimpleNamespace(live=live, power_state=None)
+    monkeypatch.setattr(smart_home, "configured_camera_monitor", lambda *_: monitor)
     monkeypatch.setattr(smart_home, "load_config", lambda: (None, "token"))
     monkeypatch.setattr(smart_home, "home_assistant_client", client)
     monkeypatch.setattr(smart_home, "read_entity", read)
@@ -333,7 +339,7 @@ def test_preview_can_try_local_camera_when_ha_state_is_unknown(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_existing_preview_survives_ha_transport_error(monkeypatch):
+def test_existing_preview_uses_only_confirmed_cached_power(monkeypatch):
     import pytest
     from fastapi import HTTPException
 
@@ -341,43 +347,58 @@ def test_existing_preview_survives_ha_transport_error(monkeypatch):
 
     class Live:
         preview_active = True
+        preview_frame_age = 0.1
 
         async def stream(self, *, existing_only=False):
             assert existing_only
             yield b"existing frame"
 
     live = Live()
-    detail = "home_assistant_unreachable"
-    close_during_check = False
+    external_reads = 0
 
     async def powered(*_args):
-        if close_during_check:
-            live.preview_active = False
-        raise HTTPException(502, detail=detail)
+        nonlocal external_reads
+        external_reads += 1
+        raise HTTPException(502, detail="home_assistant_unreachable")
 
-    monkeypatch.setattr(smart_home, "configured_live_camera", lambda *_: live)
+    monitor = SimpleNamespace(live=live, power_state=None)
+    monkeypatch.setattr(smart_home, "configured_camera_monitor", lambda *_: monitor)
     monkeypatch.setattr(smart_home, "powered_camera_live", powered)
 
     async def exercise():
-        nonlocal detail, close_during_check
-        response = await smart_home.camera_live_view("switch.camera", None, existing_only=True)
-        assert [part async for part in response.body_iterator] == [b"existing frame"]
-        await response.background()
-
+        monitor.power_state = "on"
+        for _ in range(2):
+            response = await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+            assert [part async for part in response.body_iterator] == [b"existing frame"]
+            await response.background()
+        assert external_reads == 0
+        monitor.power_state = "off"
+        with pytest.raises(HTTPException) as off:
+            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+        assert off.value.detail == "camera_control_unavailable"
+        assert external_reads == 0
+        for state in (None, "unavailable"):
+            monitor.power_state = state
+            with pytest.raises(HTTPException) as unknown:
+                await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+            assert unknown.value.detail == "camera_control_unavailable"
+        assert external_reads == 0
         with pytest.raises(HTTPException) as explicit:
             await smart_home.camera_live_view("switch.camera", None)
         assert explicit.value.detail == "home_assistant_unreachable"
+        assert external_reads == 1
 
-        detail = "home_assistant_auth"
-        with pytest.raises(HTTPException) as auth:
-            await smart_home.camera_live_view("switch.camera", None, existing_only=True)
-        assert auth.value.detail == "home_assistant_auth"
+        monitor.power_state = "on"
+        for age in (None, smart_home.PREVIEW_FRESH_SECONDS):
+            live.preview_frame_age = age
+            with pytest.raises(HTTPException) as expired:
+                await smart_home.camera_live_view("switch.camera", None, existing_only=True)
+            assert expired.value.detail == "camera_preview_inactive"
+        assert external_reads == 1
 
-        detail = "home_assistant_unreachable"
-        close_during_check = True
+        live.preview_active = False
         with pytest.raises(HTTPException) as inactive:
             await smart_home.camera_live_view("switch.camera", None, existing_only=True)
-        assert inactive.value.status_code == 409
         assert inactive.value.detail == "camera_preview_inactive"
 
     asyncio.run(exercise())

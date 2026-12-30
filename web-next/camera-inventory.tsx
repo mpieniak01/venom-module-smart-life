@@ -5,37 +5,39 @@ import { useCallback, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 
+import { questStatus, type QuestState } from "./quest-camera";
 import { CameraDetails } from "./camera-details";
+import type { WifiCameraState } from "./camera-source";
 import { api, type Device } from "./devices";
 import { LoonaReservationControls } from "./loona-reservation";
-import { UsbCamera, type usePcCameras } from "./usb-camera";
+import { managedUsbStatus, UsbCamera, type usePcCameras } from "./usb-camera";
 
 const copy = {
   pl: {
-    title: "Inwentarz i testy kamer", home: "Home Assistant", pc: "Ten komputer",
+    title: "Inwentarz i testy kamer", home: "Home Assistant", pc: "Ta przeglądarka",
     virtual: "Źródło wirtualne", detected: "Wykryta przez przeglądarkę", missing: "Niewykryta teraz",
     robot: "Podgląd w osobnym module", emptyPc: "Przeglądarka nie udostępniła nazw kamer.",
-    unavailable: "Stan niedostępny", test: "Testuj obraz", end: "Zakończ test", failed: "Brak obrazu.",
+    unavailable: "Stan niedostępny", connected: "Dostępna", disconnected: "Niedostępna", enabled: "Włączona", disabled: "Wyłączona", live: "Na żywo", test: "Testuj obraz", end: "Zakończ test", failed: "Brak obrazu.",
     check: "Sprawdź dostępność", checking: "Sprawdzanie…", checkFailed: "Nie udało się odczytać stanu.",
     cameraOff: "Kamera wyłączona lub niedostępna.", noLive: "Dla tej kamery nie skonfigurowano podglądu.",
     cameraFound: "Kamera wykryta. Możesz przetestować obraz.", detect: "Wykryj kamery PC",
     riderOnline: "Rider-Pi odpowiada. Obraz sprawdzisz w panelu robota.", riderOffline: "Rider-Pi jest offline.",
   },
   en: {
-    title: "Camera inventory and tests", home: "Home Assistant", pc: "This computer",
+    title: "Camera inventory and tests", home: "Home Assistant", pc: "This browser",
     virtual: "Virtual source", detected: "Detected by the browser", missing: "Not currently detected",
     robot: "Preview in a separate module", emptyPc: "The browser did not provide camera names.",
-    unavailable: "Status unavailable", test: "Test video", end: "End test", failed: "No video received.",
+    unavailable: "Status unavailable", connected: "Available", disconnected: "Unavailable", enabled: "Enabled", disabled: "Disabled", live: "Live", test: "Test video", end: "End test", failed: "No video received.",
     check: "Check availability", checking: "Checking…", checkFailed: "Could not read the status.",
     cameraOff: "The camera is off or unavailable.", noLive: "Live preview is not configured for this camera.",
     cameraFound: "Camera detected. You can now test video.", detect: "Detect PC cameras",
     riderOnline: "Rider-Pi responds. Check the picture in the robot panel.", riderOffline: "Rider-Pi is offline.",
   },
   de: {
-    title: "Kamerainventar und Tests", home: "Home Assistant", pc: "Dieser Computer",
+    title: "Kamerainventar und Tests", home: "Home Assistant", pc: "Dieser Browser",
     virtual: "Virtuelle Quelle", detected: "Vom Browser erkannt", missing: "Derzeit nicht erkannt",
     robot: "Vorschau in einem separaten Modul", emptyPc: "Der Browser hat keine Kameranamen geliefert.",
-    unavailable: "Status nicht verfügbar", test: "Bild testen", end: "Test beenden", failed: "Kein Bild empfangen.",
+    unavailable: "Status nicht verfügbar", connected: "Verfügbar", disconnected: "Nicht verfügbar", enabled: "Aktiviert", disabled: "Deaktiviert", live: "Live", test: "Bild testen", end: "Test beenden", failed: "Kein Bild empfangen.",
     check: "Verfügbarkeit prüfen", checking: "Wird geprüft…", checkFailed: "Der Status konnte nicht gelesen werden.",
     cameraOff: "Die Kamera ist aus oder nicht verfügbar.", noLive: "Für diese Kamera ist keine Vorschau eingerichtet.",
     cameraFound: "Kamera erkannt. Das Bild kann jetzt getestet werden.", detect: "PC-Kameras erkennen",
@@ -116,12 +118,14 @@ function HomeCameraTest({ language, device, state }: { language: Language; devic
   </div>;
 }
 
-export function CameraInventory({ language, devices, pc, states, offline }: {
+export function CameraInventory({ language, devices, pc, states, offline, wifiStates, quest }: {
   language: Language;
   devices: Device[];
   pc: ReturnType<typeof usePcCameras>;
   states: Record<string, string>;
   offline: boolean;
+  wifiStates: WifiCameraState[];
+  quest?: QuestState | null;
 }) {
   const t = copy[language];
   const row = "flex flex-wrap items-center justify-between gap-2";
@@ -135,12 +139,31 @@ export function CameraInventory({ language, devices, pc, states, offline }: {
           onClick={() => void pc.detect()}>{pc.detecting ? t.checking : t.detect}</Button>}
       </header>
       <ul className="divide-y divide-[var(--ui-border)] text-sm">
-        {homeCameras.map(device => (
-          <li key={device.entity_id} className="py-2">
-            <HomeCameraTest key={String(device.state === "on" && device.camera_live)} language={language}
-              device={device} state={offline ? t.unavailable : states[device.state] ?? device.state} />
-          </li>
-        ))}
+        {homeCameras.map(device => {
+          const source = wifiStates.find(camera => camera.entity_id === device.entity_id);
+          const power = offline ? t.unavailable : states[device.state] ?? device.state;
+          return <li key={device.entity_id} className="py-2">
+            {source?.managed ? <div>
+              <h3 className="font-medium text-theme-primary">{device.name}</h3>
+              <p className="text-theme-secondary">{[t.home, source.available === true ? t.connected : source.available === false ? t.disconnected : null,
+                source.enabled === true ? t.enabled : source.enabled === false ? t.disabled : power,
+                source.streaming ? t.live : source.enabled ? t.failed : null].filter(Boolean).join(" · ")}</p>
+            </div> : <HomeCameraTest key={String(device.state === "on" && device.camera_live)} language={language}
+              device={device} state={power} />}
+          </li>;
+        })}
+        {pc.managed.state && <li className={row + " py-2"}>
+          <div>
+            <h3><Link href="/vision" prefetch={false} className="font-medium text-theme-primary underline underline-offset-4">USB RGB / IR</Link></h3>
+            <p className="text-theme-secondary">{managedUsbStatus(pc.managed.state, language)}</p>
+          </div>
+        </li>}
+        {quest && <li className={row + " py-2"}>
+          <div>
+            <h3><Link href="/vision" prefetch={false} className="font-medium text-theme-primary underline underline-offset-4">Quest 3</Link></h3>
+            <p className="text-theme-secondary">{questStatus(quest, language)}</p>
+          </div>
+        </li>}
         {pc.inventory.map(camera => {
           const source = camera.virtual ? t.virtual : t.pc;
           return <li key={camera.deviceId ?? "missing:" + camera.name} className="py-2">

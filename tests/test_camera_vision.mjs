@@ -6,8 +6,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createElement } from "react";
 
 const load = createRequire(import.meta.url);
-const { CameraDetails } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-details.tsx");
-const { UsbCamera } = load("../../../web-next/optional-modules/venom-module-smart-life/usb-camera.tsx");
+const { CameraDetails, SmartHomeCameraTile } = load("../../../web-next/optional-modules/venom-module-smart-life/camera-details.tsx");
+const { QuestCamera, useQuestCamera } = load("../../../web-next/optional-modules/venom-module-smart-life/quest-camera.tsx");
+const { UsbCamera, UsbCameras, usePcCameras } = load("../../../web-next/optional-modules/venom-module-smart-life/usb-camera.tsx");
 
 function fakeVision(t) {
   t.after(() => {
@@ -154,4 +155,183 @@ test("reaching the correction budget never silently starts a second session", as
   assert.deepEqual(vision.turns.at(-1), { stop: "test-token" });
   assert.equal(screen.queryByText(/STOP · śledzenie/), null);
   assert.equal(vision.turns.filter(p => p.track_id && !p.token).length, 1);
+});
+
+
+test("managed USB uses a single provider preview and never opens its browser device", async t => {
+  const oldMedia = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  const oldSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  t.after(() => {
+    cleanup();
+    if (oldMedia) Object.defineProperty(navigator, "mediaDevices", oldMedia);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+    if (oldSocket) Object.defineProperty(globalThis, "WebSocket", oldSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+  let opens = 0;
+  const sockets = [];
+  const devices = [
+    { kind: "videoinput", deviceId: "managed", label: "USB Camera (0c45:6375)" },
+    { kind: "videoinput", deviceId: "other", label: "Browser-only webcam" },
+  ];
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    async enumerateDevices() { return devices; },
+    async getUserMedia() { ++opens; throw new Error("must not acquire managed camera"); },
+    addEventListener() {}, removeEventListener() {},
+  } });
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class {
+    constructor(url) { assert.match(url, /^ws:\/\/.*usb-rgb-ir\/ws$/); sockets.push(this); }
+    close() { this.closed = true; }
+  } });
+  let current = { available: true, connected: true, enabled: true, streaming: true, frame_age_seconds: 0.1 };
+  const commands = [];
+  const reads = [];
+  t.mock.method(globalThis, "fetch", async (path, req) => {
+    if (path.endsWith("/preview")) {
+      commands.push(JSON.parse(req.body));
+      current = { ...current, enabled: false, streaming: false };
+    } else {
+      assert.match(path, /usb-rgb-ir\/devices(?:\?refresh=true)?$/);
+      reads.push(path);
+    }
+    return Response.json(current);
+  });
+  function Harness() {
+    const pc = usePcCameras(true);
+    return createElement("div", null, createElement(UsbCameras, { pc, language: "pl" }),
+      createElement("button", { onClick: pc.detect }, "Detect"));
+  }
+  render(createElement(Harness));
+  const managed = await screen.findByRole("article", { name: "USB RGB / IR" });
+  const image = managed.querySelector("img");
+  assert.match(image.src, /usb-rgb-ir\/preview\.mjpg$/);
+  assert.ok(screen.getByRole("article", { name: "Browser-only webcam" }));
+  assert.equal(screen.queryByRole("article", { name: "USB Camera (0c45:6375)" }), null);
+  const socket = await waitFor(() => { assert.ok(sockets[0]?.onmessage); return sockets[0]; });
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...current, frame_age_seconds: 0.2 }) }));
+  assert.equal(managed.querySelector("img"), image);
+  assert.equal(reads.length, 1);
+  act(() => socket.onerror());
+  assert.ok(socket.closed);
+  await waitFor(() => {
+    assert.ok(sockets[1]?.onmessage);
+    assert.ok(reads.length >= 2);
+  }, { timeout: 6500 });
+  assert.equal(reads.some(path => path.includes("?refresh=true")), false);
+  await act(async () => sockets[1].onmessage({ data: JSON.stringify(current) }));
+  assert.equal(managed.querySelector("img"), image);
+  fireEvent.error(image);
+  assert.equal(managed.querySelector("img"), null);
+  await waitFor(() => assert.match(managed.querySelector("img")?.src ?? "", /usb-rgb-ir\/preview\.mjpg$/), { timeout: 4000 });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Detect" })));
+  assert.equal(opens, 0);
+  await act(async () => fireEvent.click(managed.querySelector('[role="switch"]')));
+  assert.deepEqual(commands, [{ enabled: false }]);
+  assert.equal(managed.querySelector("img"), null);
+  assert.equal(opens, 0);
+});
+
+test("managed Wi-Fi tile waits for shared frames and resumes when the provider recovers", async t => {
+  t.after(cleanup);
+  const source = { available: true, enabled: true, streaming: false, managed: true, active: true, frame_age_seconds: null };
+  const props = { name: "C500", status: "Włączona", entityId: "switch.camera", language: "pl", available: true,
+    detailsOpen: false, details: () => null, openExpanded: () => {} };
+  const view = render(createElement(SmartHomeCameraTile, { ...props, source }));
+  assert.equal(document.querySelector("img"), null);
+  assert.ok(screen.getByRole("button", { name: "Zatrzymaj podgląd" }));
+  view.rerender(createElement(SmartHomeCameraTile, { ...props, source: { ...source, streaming: true } }));
+  const image = document.querySelector("img");
+  assert.match(image.src, /camera-analysis\/live\?existing_only=true$/);
+  view.rerender(createElement(SmartHomeCameraTile, { ...props, source: { ...source, streaming: true, frame_age_seconds: 0.1 } }));
+  assert.equal(document.querySelector("img"), image);
+  fireEvent.error(image);
+  assert.equal(document.querySelector("img"), null);
+  await waitFor(() => assert.match(document.querySelector("img")?.src ?? "", /live\?existing_only=true$/), { timeout: 4000 });
+  fireEvent.error(document.querySelector("img"));
+  view.rerender(createElement(SmartHomeCameraTile, { ...props, source }));
+  view.rerender(createElement(SmartHomeCameraTile, { ...props, source: { ...source, streaming: true } }));
+  assert.match(document.querySelector("img").src, /live\?existing_only=true$/);
+});
+
+
+test("Quest displays only shared provider frames and removes them on STOP, permission loss and old Vision", async t => {
+  const oldSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  t.after(() => {
+    cleanup();
+    if (oldSocket) Object.defineProperty(globalThis, "WebSocket", oldSocket);
+    else Reflect.deleteProperty(globalThis, "WebSocket");
+  });
+  const sockets = [];
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class {
+    constructor(url) { assert.match(url, /quest\/ws$/); sockets.push(this); }
+    close() { this.closed = true; }
+  } });
+  const live = { source_id: "quest", available: true, enabled: true, streaming: true,
+    reason: "live", frame_age_seconds: 0.1, session_id: "operator-session" };
+  let response = () => Response.json(live);
+  t.mock.method(globalThis, "fetch", async path => {
+    assert.equal(path, "/api/vision/v1/quest/status");
+    return response();
+  });
+  function Harness() {
+    const feed = useQuestCamera(true);
+    return createElement("div", null, createElement(QuestCamera, { state: feed.state, language: "pl" }),
+      createElement("button", { onClick: () => void feed.refresh() }, "Refresh"));
+  }
+  render(createElement(Harness));
+  const card = await screen.findByRole("article", { name: "Quest 3" });
+  assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
+  assert.equal(card.querySelector('[role="switch"]'), null);
+  let finishRead;
+  response = () => new Promise(resolve => { finishRead = resolve; });
+  fireEvent.click(screen.getByText("Refresh"));
+  await waitFor(() => assert.ok(finishRead));
+  const socket = await waitFor(() => { assert.ok(sockets[0]?.onmessage); return sockets[0]; });
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, enabled: false, streaming: false, reason: "stopped" }) }));
+  assert.equal(card.querySelector("img"), null);
+  await act(async () => finishRead(Response.json(live)));
+  assert.equal(card.querySelector("img"), null);
+  await act(async () => socket.onmessage({ data: JSON.stringify({ ...live, session_id: "next" }) }));
+  assert.match(card.querySelector("img").src, /quest\/preview\.mjpg$/);
+  const staleMessage = socket.onmessage;
+  response = () => new Response(null, { status: 403 });
+  await act(async () => fireEvent.click(screen.getByText("Refresh")));
+  assert.equal(screen.queryByRole("article", { name: "Quest 3" }), null);
+  assert.equal(socket.closed, true);
+  await act(async () => staleMessage({ data: JSON.stringify(live) }));
+  assert.equal(screen.queryByRole("article", { name: "Quest 3" }), null);
+  response = () => Response.json(live);
+  await act(async () => fireEvent.click(screen.getByText("Refresh")));
+  assert.match(screen.getByRole("article", { name: "Quest 3" }).querySelector("img").src, /quest\/preview\.mjpg$/);
+  assert.equal(sockets.length, 2);
+  await act(async () => staleMessage({ data: JSON.stringify({ ...live, enabled: false, streaming: false }) }));
+  assert.ok(screen.getByRole("article", { name: "Quest 3" }).querySelector("img"));
+  cleanup();
+  response = () => new Response(null, { status: 404 });
+  render(createElement(Harness));
+  await act(async () => fireEvent.click(screen.getByText("Refresh")));
+  assert.equal(screen.queryByRole("article", { name: "Quest 3" }), null);
+  assert.equal(sockets.length, 2);
+});
+
+test("two Wi-Fi cameras and two viewers have independent power and image state", async t => {
+  t.after(cleanup);
+  const base = { available: true, enabled: true, streaming: true, managed: true, active: true, frame_age_seconds: 0.1 };
+  function Harness({ first, second, showSecondViewer = true }) {
+    const tile = (name, id, source, key) => createElement(SmartHomeCameraTile, { key, name, entityId: id,
+      status: "Enabled", language: "en", available: true, source, detailsOpen: false, details: () => null, openExpanded: () => {} });
+    return createElement("div", null, tile("First", "switch.a", first, "a"), tile("Second", "switch.b", second, "b"),
+      showSecondViewer && tile("Second viewer", "switch.a", first, "viewer"));
+  }
+  const view = render(createElement(Harness, { first: base, second: base }));
+  const first = screen.getByRole("article", { name: "First" }).querySelector("img");
+  const second = screen.getByRole("article", { name: "Second" }).querySelector("img");
+  assert.match(first.src, /switch.a\/camera-analysis\/live\?existing_only=true$/);
+  assert.match(second.src, /switch.b\/camera-analysis\/live\?existing_only=true$/);
+  assert.equal(screen.getByRole("article", { name: "Second viewer" }).querySelector("img").src, first.src);
+  view.rerender(createElement(Harness, { first: base, second: base, showSecondViewer: false }));
+  assert.equal(screen.getByRole("article", { name: "First" }).querySelector("img"), first);
+  view.rerender(createElement(Harness, { first: { ...base, enabled: false, streaming: true }, second: base, showSecondViewer: false }));
+  assert.equal(screen.getByRole("article", { name: "First" }).querySelector("img"), null);
+  assert.equal(screen.getByRole("article", { name: "Second" }).querySelector("img"), second);
 });
