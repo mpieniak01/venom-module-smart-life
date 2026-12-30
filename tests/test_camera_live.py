@@ -88,6 +88,47 @@ def test_preview_shares_camera_with_movement_and_event_frames_until_last_viewer_
 
 
 
+def test_managed_preview_closes_when_waiting_frame_is_published_concurrently(monkeypatch):
+    live = CameraLive("camera", "test-config", "ffmpeg")
+    waiting = asyncio.Event()
+    produced = asyncio.Event()
+
+    class ObservedEvent(asyncio.Event):
+        async def wait(self):
+            waiting.set()
+            return await super().wait()
+
+    async def produce(preview):
+        try:
+            preview.publish(b"initial")
+            preview.changed = ObservedEvent()
+            produced.set()
+            await asyncio.Future()
+        finally:
+            preview.ending = True
+            preview.changed.set()
+
+    monkeypatch.setattr(live, "_produce", produce)
+
+    async def exercise():
+        async with asyncio.timeout(2):
+            live.maintain_preview()
+            await produced.wait()
+            await waiting.wait()
+            preview = live._preview
+            assert preview is not None
+            managed = live._managed
+            assert managed is not None
+            # Complete the pending frame await just before close cancels its waiter.
+            preview.publish(b"next")
+            close = asyncio.create_task(live.close())
+            await close
+            assert managed.cancelled()
+            assert not live.preview_active
+
+    asyncio.run(exercise())
+
+
 def test_viewer_cancellation_waits_for_both_preview_processes(tmp_path, monkeypatch):
     camera = executable(
         tmp_path / "camera",

@@ -50,7 +50,8 @@ class _Preview:
                 raise ValueError("Camera preview ended")
             if self.serial > after and self.frame is not None:
                 return self.serial, self.frame
-            await asyncio.wait_for(self.changed.wait(), timeout=FRAME_TIMEOUT)
+            async with asyncio.timeout(FRAME_TIMEOUT):
+                await self.changed.wait()
 
 
 async def _stop(process: asyncio.subprocess.Process, *, graceful: bool = False) -> None:
